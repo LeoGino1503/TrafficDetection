@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv-trt86/
 venv/
 __pycache__/
 *.pyc
@@ -7,3 +8,4 @@ models/*.onnx
 *.pt
 *.engine
 .DS_Store
+runs/
