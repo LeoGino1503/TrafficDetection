@@ -1,14 +1,12 @@
 import argparse
 import csv
-import colorsys
 import json
 import math
 import os
 import sys
 import time
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from datetime import datetime
-from itertools import zip_longest
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +18,9 @@ import numpy as np
 import torch
 from dotenv import load_dotenv
 from ultralytics import YOLO
+
+from src.tracking.object_tracker import ObjectTracker
+from src.visualization.drawer import Drawer
 
 
 TRACKER_DIR = PROJECT_ROOT / "data" / "tracking"
@@ -105,13 +106,11 @@ def test_tracker(
     if fps <= 0:
         fps = 25.0
 
-    cap.release()
-
+    tracker = ObjectTracker(tracker_path, device)
     writer = create_writer(output_path, width, height, fps)
-    trails = defaultdict(lambda: deque(maxlen=trail_length))
+    drawer = Drawer(trail_length=trail_length)
     track_lengths = defaultdict(int)
     unique_ids = set()
-    frame_detections = []
 
     start_time = time.perf_counter()
     frame_count = 0
@@ -120,56 +119,30 @@ def test_tracker(
     print(f"[TEST] {tracker_path.stem}: started")
 
     try:
-        results = model.track(
-            source=str(video_path),
-            tracker=str(tracker_path),
-            persist=True,
-            imgsz=imgsz,
-            conf=conf,
-            iou=iou,
-            device=device,
-            stream=True,
-            verbose=False
-        )
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
 
-        for result in results:
             frame_count += 1
-            frame = result.plot()
+            predictions = model.predict(
+                source=frame,
+                imgsz=imgsz,
+                conf=conf,
+                iou=iou,
+                device=device,
+                verbose=False
+            )
+            boxes = predictions[0].boxes if predictions else None
+            detections = tracker.update(boxes, frame)
+            frame = drawer.draw(frame, detections)
+            detection_count += len(detections)
 
-            boxes = result.boxes
-            track_ids = None
-            if boxes is not None and boxes.id is not None:
-                track_ids = boxes.id.int().cpu().tolist()
-
-            frame_detection_count = 0
-            if boxes is not None:
-                frame_detection_count = len(boxes)
-                detection_count += frame_detection_count
-                xyxy = boxes.xyxy.cpu().numpy()
-
-                if track_ids is not None:
-                    for box, track_id in zip(xyxy, track_ids):
-                        track_id = int(track_id)
-                        unique_ids.add(track_id)
-                        track_lengths[track_id] += 1
-                        center = (
-                            int((box[0] + box[2]) / 2),
-                            int((box[1] + box[3]) / 2)
-                        )
-                        trails[track_id].append(center)
-
-            frame_detections.append(frame_detection_count)
-
-            for points in trails.values():
-                if len(points) >= 2:
-                    cv2.polylines(
-                        frame,
-                        [np.asarray(points, dtype=np.int32)],
-                        False,
-                        (0, 255, 255),
-                        2,
-                        cv2.LINE_AA
-                    )
+            for detection in detections:
+                if len(detection) == 7 and detection[6] is not None:
+                    track_id = int(detection[6])
+                    unique_ids.add(track_id)
+                    track_lengths[track_id] += 1
 
             cv2.rectangle(frame, (0, 0), (width, 38), (0, 0, 0), -1)
             cv2.putText(
@@ -194,6 +167,7 @@ def test_tracker(
                     break
     finally:
         writer.release()
+        cap.release()
         if preview:
             cv2.destroyAllWindows()
 
@@ -256,13 +230,11 @@ def test_trackers_grid(
         cap.release()
         raise RuntimeError(f"Cannot open video: {video_path}")
 
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = float(cap.get(cv2.CAP_PROP_FPS))
-    cap.release()
 
     if fps <= 0:
         fps = 25.0
+
     max_input_frames = math.ceil(duration * fps)
     output_frame_count = max(1, round(duration * output_fps))
     sample_indices = {
@@ -277,27 +249,20 @@ def test_trackers_grid(
     canvas_width = columns * tile_width
     canvas_height = rows * tile_height
 
+    trackers = {
+        tracker_path.stem: ObjectTracker(tracker_path, device)
+        for tracker_path in tracker_paths
+    }
+    drawers = {
+        tracker_path.stem: Drawer(trail_length=trail_length)
+        for tracker_path in tracker_paths
+    }
     writer = create_writer(
         output_path,
         canvas_width,
         canvas_height,
         output_fps
     )
-
-    stream_items = []
-    for tracker_path in tracker_paths:
-        stream = model.track(
-            source=str(video_path),
-            tracker=str(tracker_path),
-            persist=True,
-            imgsz=imgsz,
-            conf=conf,
-            iou=iou,
-            device=device,
-            stream=True,
-            verbose=False
-        )
-        stream_items.append((tracker_path, stream))
 
     frame_count = 0
     start_time = time.perf_counter()
@@ -311,110 +276,56 @@ def test_trackers_grid(
         }
         for tracker_path in tracker_paths
     }
-    trails = {
-        tracker_path.stem: {}
-        for tracker_path in tracker_paths
-    }
 
     try:
-        for frame_index, results in enumerate(zip_longest(*[
-            stream for _, stream in stream_items
-        ])):
-            if frame_index >= max_input_frames:
+        for frame_index in range(max_input_frames):
+            ret, source_frame = cap.read()
+            if not ret or source_frame is None:
                 break
 
-            canvas = np.zeros(
-                (canvas_height, canvas_width, 3),
-                dtype=np.uint8
+            predictions = model.predict(
+                source=source_frame,
+                imgsz=imgsz,
+                conf=conf,
+                iou=iou,
+                device=device,
+                verbose=False
             )
+            boxes = predictions[0].boxes if predictions else None
+            is_output_frame = frame_index in sample_indices
 
-            for index, ((tracker_path, _), result) in enumerate(
-                zip(stream_items, results)
-            ):
-                if result is None:
-                    continue
-
-                boxes = result.boxes
-                track_ids = None
-                if boxes is not None and boxes.id is not None:
-                    track_ids = boxes.id.int().cpu().tolist()
-
-                tracker_metrics = metrics[tracker_path.stem]
-                class_counts = Counter()
-
-                if boxes is not None:
-                    class_ids = boxes.cls.int().cpu().tolist()
-                    class_counts.update(class_ids)
-
-                    if track_ids is not None:
-                        xyxy = boxes.xyxy.cpu().numpy()
-
-                        for box, track_id in zip(xyxy, track_ids):
-                            track_id = int(track_id)
-                            tracker_metrics["unique_track_ids"].add(track_id)
-                            tracker_metrics["track_lengths"][track_id] += 1
-                            tracker_trails = trails[tracker_path.stem]
-
-                            if track_id not in tracker_trails:
-                                tracker_trails[track_id] = {
-                                    "points": deque(maxlen=trail_length),
-                                    "last_seen": frame_index
-                                }
-
-                            trail = tracker_trails[track_id]
-                            trail["last_seen"] = frame_index
-                            trail["points"].append((
-                                int((box[0] + box[2]) / 2),
-                                int((box[1] + box[3]) / 2)
-                            ))
-                tracker_trails = trails[tracker_path.stem]
-                for track_id, trail in list(tracker_trails.items()):
-                    if frame_index - trail["last_seen"] > trail_length:
-                        del tracker_trails[track_id]
-
-                if frame_index not in sample_indices:
-                    continue
-
-                frame = result.plot()
-                for track_id, trail in tracker_trails.items():
-                    points = list(trail["points"])
-                    if len(points) < 2:
-                        continue
-
-                    hue = (track_id * 0.618033988749895) % 1.0
-                    red, green, blue = colorsys.hsv_to_rgb(
-                        hue,
-                        0.85,
-                        1.0
-                    )
-                    color = (
-                        int(blue * 255),
-                        int(green * 255),
-                        int(red * 255)
-                    )
-
-                    for point_index in range(1, len(points)):
-                        alpha = (
-                            0.25
-                            + 0.75 * point_index / (len(points) - 1)
-                        )
-                        faded_color = tuple(
-                            int(channel * alpha)
-                            for channel in color
-                        )
-                        cv2.line(
-                            frame,
-                            points[point_index - 1],
-                            points[point_index],
-                            faded_color,
-                            3,
-                            cv2.LINE_AA
-                        )
-
-                tracker_metrics["frame_count"] += 1
-                tracker_metrics["detection_count"] += sum(
-                    class_counts.values()
+            if is_output_frame:
+                canvas = np.zeros(
+                    (canvas_height, canvas_width, 3),
+                    dtype=np.uint8
                 )
+
+            for index, tracker_path in enumerate(tracker_paths):
+                tracker_metrics = metrics[tracker_path.stem]
+                detections = trackers[tracker_path.stem].update(
+                    boxes,
+                    source_frame
+                )
+                frame = drawers[tracker_path.stem].draw(
+                    source_frame.copy(),
+                    detections
+                )
+
+                for detection in detections:
+                    if len(detection) == 7 and detection[6] is not None:
+                        track_id = int(detection[6])
+                        tracker_metrics["unique_track_ids"].add(track_id)
+                        tracker_metrics["track_lengths"][track_id] += 1
+
+                if not is_output_frame:
+                    continue
+
+                class_counts = Counter(
+                    int(detection[5])
+                    for detection in detections
+                )
+                tracker_metrics["frame_count"] += 1
+                tracker_metrics["detection_count"] += len(detections)
                 tracker_metrics["class_counts"].update(class_counts)
 
                 tile = cv2.resize(
@@ -441,7 +352,6 @@ def test_trackers_grid(
                     2,
                     cv2.LINE_AA
                 )
-
                 if class_counts:
                     class_names = []
                     for class_id, count in sorted(class_counts.items()):
@@ -480,7 +390,7 @@ def test_trackers_grid(
                     x:x + tile_width
                 ] = tile
 
-            if frame_index not in sample_indices:
+            if not is_output_frame:
                 continue
 
             writer.write(canvas)
@@ -492,8 +402,7 @@ def test_trackers_grid(
                     break
     finally:
         writer.release()
-        for _, stream in stream_items:
-            stream.close()
+        cap.release()
         if preview:
             cv2.destroyAllWindows()
 
@@ -694,7 +603,7 @@ def main():
     tracker_paths = parse_tracker_names(args.trackers)
     if len(tracker_paths) > 9:
         parser.error("3x3 grid supports a maximum of 9 trackers")
-    device = "0" if torch.cuda.is_available() else "cpu"
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
     print(f"[TEST] Video: {video_path}")
     print(f"[TEST] Model: {model_path}")
@@ -733,7 +642,7 @@ def main():
                     "tracker": tracker_path.stem,
                     "tracker_config": str(tracker_path),
                     "output_video": "",
-                    "layout": "2x4",
+                    "layout": "3x3",
                     "frame_count": 0,
                     "detection_count": 0,
                     "average_detections_per_frame": 0.0,
