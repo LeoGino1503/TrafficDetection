@@ -16,6 +16,7 @@ class SharedData:
         self.result_frame = None
         self.detections = []
         self.result_id = 0
+        self.drawn_frame = None
 
         # Performance
         self.inference_ms = 0.0

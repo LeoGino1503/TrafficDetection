@@ -4,10 +4,11 @@ import threading
 
 class InferenceWorker:
 
-    def __init__(self, shared, model):
+    def __init__(self, shared, model, max_fps):
 
         self.shared = shared
         self.model = model
+        self.min_inference_interval = 1.0 / max_fps
 
         self.last_frame_id = -1
 
@@ -28,6 +29,7 @@ class InferenceWorker:
         fps_start = time.perf_counter()
 
         inference_fps = 0.0
+        last_inference_time = 0.0
 
         while self.shared.running:
 
@@ -45,11 +47,21 @@ class InferenceWorker:
                 time.sleep(0.001)
                 continue
 
+            now = time.perf_counter()
+            remaining = self.min_inference_interval - (
+                now - last_inference_time
+            )
+
+            if remaining > 0:
+                time.sleep(remaining)
+                continue
+
             self.last_frame_id = frame_id
 
             try:
 
                 start = time.perf_counter()
+                last_inference_time = start
 
                 detections = self.model.predict(frame)
 

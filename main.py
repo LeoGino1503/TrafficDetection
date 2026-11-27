@@ -1,6 +1,7 @@
 from src.configs.settings import Settings
 from src.pipeline.pipeline_manager import PipelineManager
 
+
 def main():
 
     settings = Settings()

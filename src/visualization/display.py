@@ -23,7 +23,11 @@ class Display:
             getattr(settings, "screen_height", 1080)
         )
 
+        self.frame_interval = 1.0 / int(
+            getattr(settings, "display_fps", 30)
+        )
         self.display_fps = 0.0
+        self.is_fullscreen = False
 
     # ==========================================
     # OPEN
@@ -36,13 +40,30 @@ class Display:
             cv2.WINDOW_NORMAL
         )
 
+        self.set_fullscreen(True)
+
+        print("[DISPLAY] Window opened")
+
+    def set_fullscreen(self, enabled):
+
+        self.is_fullscreen = enabled
+
+        mode = (
+            cv2.WINDOW_FULLSCREEN
+            if enabled
+            else cv2.WINDOW_NORMAL
+        )
+
         cv2.setWindowProperty(
             self.window_name,
             cv2.WND_PROP_FULLSCREEN,
-            cv2.WINDOW_FULLSCREEN
+            mode
         )
 
-        print("[DISPLAY] Window opened")
+        print(
+            "[DISPLAY] Fullscreen "
+            f"{'enabled' if enabled else 'disabled'}"
+        )
 
     # ==========================================
     # RESIZE
@@ -172,16 +193,18 @@ class Display:
 
             while True:
 
+                loop_start = time.perf_counter()
+
                 # Get shared data
                 with shared.lock:
 
                     if not shared.running:
                         break
 
-                    # Prefer processed frame
-                    if shared.result_frame is not None:
+                    # Prefer the frame annotated by DrawWorker.
+                    if shared.drawn_frame is not None:
 
-                        frame = shared.result_frame.copy()
+                        frame = shared.drawn_frame.copy()
 
                     elif shared.frame is not None:
 
@@ -197,9 +220,7 @@ class Display:
                     inference_ms = shared.inference_ms
 
                 # Calculate display FPS
-                current_time = time.perf_counter()
-
-                elapsed = current_time - previous_time
+                elapsed = loop_start - previous_time
 
                 if elapsed > 0:
 
@@ -213,7 +234,7 @@ class Display:
                             + 0.1 * current_fps
                         )
 
-                previous_time = current_time
+                previous_time = loop_start
 
                 # Backend
                 backend = (
@@ -264,6 +285,10 @@ class Display:
                 # Show
                 key = self.show(frame)
 
+                if key in (ord("f"), ord("F")):
+
+                    self.set_fullscreen(not self.is_fullscreen)
+
                 if key == ord("q") or key == 27:
 
                     print("[DISPLAY] Exit requested")
@@ -272,6 +297,13 @@ class Display:
                         shared.running = False
 
                     break
+
+                remaining = self.frame_interval - (
+                    time.perf_counter() - loop_start
+                )
+
+                if remaining > 0:
+                    time.sleep(remaining)
 
         finally:
 

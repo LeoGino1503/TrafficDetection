@@ -34,6 +34,10 @@ class Settings:
         self.conf = float(os.getenv("CONF", 0.5))
         self.iou = float(os.getenv("IOU", 0.45))
 
+        # Frame rates
+        self.display_fps = int(os.getenv("DISPLAY_FPS", 30))
+        self.inference_fps = int(os.getenv("INFERENCE_FPS", 5))
+
         # CPU
         self.cpu_threads = int(
             os.getenv("CPU_THREADS", 4)
@@ -78,3 +82,9 @@ class Settings:
 
         if not self.rtsp_url:
             raise ValueError("RTSP_URL is not configured")
+
+        if self.display_fps <= 0:
+            raise ValueError("DISPLAY_FPS must be greater than 0")
+
+        if self.inference_fps <= 0:
+            raise ValueError("INFERENCE_FPS must be greater than 0")

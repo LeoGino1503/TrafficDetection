@@ -1,4 +1,5 @@
 import cv2
+import os
 import time
 import threading
 
@@ -45,6 +46,11 @@ class RTSPReader:
     def _connect(self):
 
         print("[RTSP] Connecting...")
+
+        os.environ.setdefault(
+            "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+            "rtsp_transport;tcp"
+        )
 
         params = [
             cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000,
