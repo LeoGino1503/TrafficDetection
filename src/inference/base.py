@@ -9,6 +9,6 @@ class BaseInference(ABC):
         Input: Original BGR image
         Output: List of detections
 
-        (x1, y1, x2, y2, confidence, class_id)
+        (x1, y1, x2, y2, confidence, class_id[, track_id])
         """
         pass

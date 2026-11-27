@@ -35,7 +35,8 @@ class PipelineManager:
         )
 
         self.draw_worker = DrawWorker(
-            self.shared
+            self.shared,
+            settings
         )
 
         self.display = Display(settings)

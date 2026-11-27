@@ -9,3 +9,4 @@ models/*.onnx
 *.engine
 .DS_Store
 runs/
+data/tracker_tests/

@@ -34,6 +34,37 @@ class Settings:
         self.conf = float(os.getenv("CONF", 0.5))
         self.iou = float(os.getenv("IOU", 0.45))
 
+        tracking_enabled = os.getenv(
+            "TRACKING_ENABLED", "false"
+        ).strip().lower()
+
+        if tracking_enabled not in {"true", "false"}:
+            raise ValueError(
+                "TRACKING_ENABLED must be True or False"
+            )
+
+        self.tracking_enabled = tracking_enabled == "true"
+        self.tracking_model = os.getenv(
+            "TRACKING_MODEL", "bytetrack.yaml"
+        ).strip()
+
+        tracking_trail = os.getenv(
+            "TRACKING_TRAIL_ENABLED", "true"
+        ).strip().lower()
+
+        if tracking_trail not in {"true", "false"}:
+            raise ValueError(
+                "TRACKING_TRAIL_ENABLED must be True or False"
+            )
+
+        self.tracking_trail_enabled = tracking_trail == "true"
+        self.tracking_trail_length = int(
+            os.getenv("TRACKING_TRAIL_LENGTH", "30")
+        )
+        self.tracking_trail_thickness = int(
+            os.getenv("TRACKING_TRAIL_THICKNESS", "2")
+        )
+
         # Frame rates
         self.display_fps = int(os.getenv("DISPLAY_FPS", 30))
         self.inference_fps = int(os.getenv("INFERENCE_FPS", 5))
@@ -88,3 +119,24 @@ class Settings:
 
         if self.inference_fps <= 0:
             raise ValueError("INFERENCE_FPS must be greater than 0")
+
+        if self.tracking_enabled and self.backend != "tensorrt":
+            raise ValueError(
+                "Tracking is currently supported only with the "
+                "TensorRT backend"
+            )
+
+        if self.tracking_enabled and not self.tracking_model:
+            raise ValueError(
+                "TRACKING_MODEL must be configured when tracking is enabled"
+            )
+
+        if self.tracking_trail_length <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_LENGTH must be greater than 0"
+            )
+
+        if self.tracking_trail_thickness <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_THICKNESS must be greater than 0"
+            )
