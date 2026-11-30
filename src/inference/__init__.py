@@ -1,17 +1,23 @@
-from .base import BaseInference
-from .onnx_backend import ONNXBackend
-from .openvino_backend import OpenVINOBackend
-from .tensorrt_backend import TensorRTBackend
-from .inference_factory import InferenceFactory
-from .preprocessor import Preprocessor
-from .postprocessor import Postprocessor
+from importlib import import_module
 
-__all__ = [
-    "BaseInference",
-    "ONNXBackend",
-    "OpenVINOBackend",
-    "TensorRTBackend",
-    "InferenceFactory",
-    "Preprocessor",
-    "Postprocessor",
-]
+_EXPORTS = {
+    "BaseInference": (".base", "BaseInference"),
+    "ONNXBackend": (".onnx_backend", "ONNXBackend"),
+    "OpenVINOBackend": (".openvino_backend", "OpenVINOBackend"),
+    "TensorRTBackend": (".tensorrt_backend", "TensorRTBackend"),
+    "InferenceFactory": (".inference_factory", "InferenceFactory"),
+    "Preprocessor": (".preprocessor", "Preprocessor"),
+    "Postprocessor": (".postprocessor", "Postprocessor"),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    module_name, attribute_name = _EXPORTS[name]
+    value = getattr(import_module(module_name, __name__), attribute_name)
+    globals()[name] = value
+    return value

@@ -7,7 +7,8 @@ class Settings:
 
     def __init__(self):
 
-        load_dotenv()
+        project_root = Path(__file__).resolve().parents[2]
+        load_dotenv(project_root / ".env")
 
         # Model
         self.model_folder = Path(
@@ -23,6 +24,10 @@ class Settings:
         )
 
         self.model_path = self.model_folder / self.model_name
+
+        self.onnx_provider = os.getenv(
+            "ONNX_PROVIDER", "auto"
+        ).strip().lower()
 
         # RTSP
         self.rtsp_url = os.getenv("RTSP_URL")
@@ -47,6 +52,15 @@ class Settings:
         self.tracking_model = os.getenv(
             "TRACKING_MODEL", "bytetrack.yaml"
         ).strip()
+
+        pyrlk_enabled = os.getenv(
+            "PYRLK", "false"
+        ).strip().lower()
+
+        if pyrlk_enabled not in {"true", "false"}:
+            raise ValueError("PYRLK must be True or False")
+
+        self.pyrlk_enabled = pyrlk_enabled == "true"
 
         tracking_trail = os.getenv(
             "TRACKING_TRAIL_ENABLED", "true"
@@ -102,6 +116,11 @@ class Settings:
                 f"Unsupported backend: {self.backend}"
             )
 
+        if self.onnx_provider not in {"auto", "directml", "cuda"}:
+            raise ValueError(
+                "ONNX_PROVIDER must be auto, directml, or cuda"
+            )
+
         if self.model_path.suffix.lower() != extensions[self.backend]:
             raise ValueError(
                 f"{self.backend} requires "
@@ -120,16 +139,23 @@ class Settings:
         if self.inference_fps <= 0:
             raise ValueError("INFERENCE_FPS must be greater than 0")
 
-        if self.tracking_enabled and self.backend != "tensorrt":
+        if self.tracking_enabled and self.backend not in {
+            "onnx",
+            "openvino",
+            "tensorrt"
+        }:
             raise ValueError(
                 "Tracking is currently supported only with the "
-                "TensorRT backend"
+                "ONNX, OpenVINO, and TensorRT backends"
             )
 
         if self.tracking_enabled and not self.tracking_model:
             raise ValueError(
                 "TRACKING_MODEL must be configured when tracking is enabled"
             )
+
+        if self.pyrlk_enabled and not self.tracking_enabled:
+            raise ValueError("PYRLK requires TRACKING_ENABLED=True")
 
         if self.tracking_trail_length <= 0:
             raise ValueError(

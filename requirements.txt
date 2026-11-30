@@ -12,17 +12,17 @@ ultralytics
 onnx
 
 # ==========================================
-# ONNX Runtime - CUDA 11
+# ONNX Runtime - DirectML GPU
 # ==========================================
-onnxruntime-gpu==1.18.0
+onnxruntime-directml
 
 # ==========================================
 # NVIDIA CUDA 11 Runtime
 # ==========================================
-nvidia-cuda-runtime-cu11
-nvidia-cublas-cu11
-nvidia-curand-cu11
-nvidia-cufft-cu11
+# nvidia-cuda-runtime-cu11
+# nvidia-cublas-cu11
+# nvidia-curand-cu11
+# nvidia-cufft-cu11
 
 # ==========================================
 # NVIDIA cuDNN 8

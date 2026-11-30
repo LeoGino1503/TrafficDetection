@@ -1,9 +1,13 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
+import torch
 from ultralytics.engine.results import Boxes
 
+from src.inference.openvino_backend import OpenVINOBackend
+from src.inference.onnx_backend import ONNXBackend
 from src.inference.tensorrt_backend import TensorRTBackend
 from src.tracking.object_tracker import ObjectTracker
 
@@ -18,11 +22,11 @@ def test_standalone_tracker_assigns_stable_ids():
     )
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     first_boxes = Boxes(
-        np.array([[10, 10, 30, 30, 0.9, 2]], dtype=np.float32),
+        torch.tensor([[10, 10, 30, 30, 0.9, 2]], dtype=torch.float32),
         frame.shape[:2]
     )
     next_boxes = Boxes(
-        np.array([[12, 10, 32, 30, 0.9, 2]], dtype=np.float32),
+        torch.tensor([[12, 10, 32, 30, 0.9, 2]], dtype=torch.float32),
         frame.shape[:2]
     )
 
@@ -46,10 +50,10 @@ def test_tracker_preserves_unmatched_detections_without_ids():
     tracker.tracker = FakeTracker()
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     boxes = Boxes(
-        np.array([
+        torch.tensor([
             [10, 10, 30, 30, 0.9, 2],
             [50, 50, 80, 80, 0.8, 2]
-        ], dtype=np.float32),
+        ], dtype=torch.float32),
         frame.shape[:2]
     )
 
@@ -61,6 +65,36 @@ def test_tracker_preserves_unmatched_detections_without_ids():
     assert detections[1][:4] == (50, 50, 80, 80)
     assert np.isclose(detections[1][4], 0.8)
     assert detections[1][5:] == (2,)
+
+
+def test_pyrlk_preserves_track_id_across_zero_iou():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml",
+        pyrlk_enabled=True
+    )
+    rng = np.random.default_rng(42)
+    texture = cv2.resize(
+        rng.integers(30, 255, (12, 12, 3), dtype=np.uint8),
+        (60, 60),
+        interpolation=cv2.INTER_CUBIC
+    )
+    first_frame = np.zeros((140, 220, 3), dtype=np.uint8)
+    second_frame = np.zeros_like(first_frame)
+    first_frame[30:90, 20:80] = texture
+    second_frame[30:90, 85:145] = texture
+    first_boxes = Boxes(
+        torch.tensor([[20, 30, 80, 90, 0.95, 2]], dtype=torch.float32),
+        first_frame.shape[:2]
+    )
+    second_boxes = Boxes(
+        torch.tensor([[85, 30, 145, 90, 0.95, 2]], dtype=torch.float32),
+        second_frame.shape[:2]
+    )
+
+    first = tracker.update(first_boxes, first_frame)
+    second = tracker.update(second_boxes, second_frame)
+
+    assert first[0][6] == second[0][6]
 
 
 def test_tensorrt_backend_runs_predict_then_tracker():
@@ -95,3 +129,83 @@ def test_tensorrt_backend_runs_predict_then_tracker():
     assert detections == []
     assert backend.model.called_predict
     assert backend.tracker.called_update
+
+
+def test_onnx_backend_passes_detections_to_tracker():
+    class FakePreprocessor:
+        def process(self, frame):
+            return np.zeros((1, 3, 10, 10)), 1.0, 0, 0
+
+    class FakeSession:
+        def run(self, output_names, inputs):
+            assert list(inputs) == ["input"]
+            return [np.zeros((1, 6), dtype=np.float32)]
+
+    class FakePostprocessor:
+        def process(self, outputs, shape, ratio, pad_x, pad_y):
+            return [(10, 10, 30, 30, 0.9, 2)]
+
+    class FakeTracker:
+        def update(self, boxes, frame):
+            assert isinstance(boxes, Boxes)
+            assert np.allclose(
+                boxes.data,
+                [[10, 10, 30, 30, 0.9, 2]]
+            )
+            assert frame.shape == (100, 100, 3)
+            return [(10, 10, 30, 30, 0.9, 2, 1)]
+
+    backend = ONNXBackend.__new__(ONNXBackend)
+    backend.input_name = "input"
+    backend.session = FakeSession()
+    backend.preprocessor = FakePreprocessor()
+    backend.postprocessor = FakePostprocessor()
+    backend.torch = torch
+    backend.boxes_class = Boxes
+    backend.tracker = FakeTracker()
+
+    detections = backend.predict(
+        np.zeros((100, 100, 3), dtype=np.uint8)
+    )
+
+    assert detections == [(10, 10, 30, 30, 0.9, 2, 1)]
+
+
+def test_openvino_backend_passes_detections_to_tracker():
+    class FakePreprocessor:
+        def process(self, frame):
+            return np.zeros((1, 3, 10, 10)), 1.0, 0, 0
+
+    class FakeCompiledModel:
+        def __call__(self, inputs):
+            return {"output": np.zeros((1, 6))}
+
+    class FakePostprocessor:
+        def process(self, outputs, shape, ratio, pad_x, pad_y):
+            return [(10, 10, 30, 30, 0.9, 2)]
+
+    class FakeTracker:
+        def update(self, boxes, frame):
+            assert isinstance(boxes, Boxes)
+            assert np.allclose(
+                boxes.data,
+                [[10, 10, 30, 30, 0.9, 2]]
+            )
+            assert frame.shape == (100, 100, 3)
+            return [(10, 10, 30, 30, 0.9, 2, 1)]
+
+    backend = OpenVINOBackend.__new__(OpenVINOBackend)
+    backend.input_layer = "input"
+    backend.output_layer = "output"
+    backend.compiled_model = FakeCompiledModel()
+    backend.preprocessor = FakePreprocessor()
+    backend.postprocessor = FakePostprocessor()
+    backend.torch = torch
+    backend.boxes_class = Boxes
+    backend.tracker = FakeTracker()
+
+    detections = backend.predict(
+        np.zeros((100, 100, 3), dtype=np.uint8)
+    )
+
+    assert detections == [(10, 10, 30, 30, 0.9, 2, 1)]

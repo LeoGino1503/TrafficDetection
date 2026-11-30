@@ -18,7 +18,11 @@ class TensorRTBackend(BaseInference):
         )
 
         self.tracker = (
-            ObjectTracker(settings.tracking_model, device="cuda:0")
+            ObjectTracker(
+                settings.tracking_model,
+                device="cuda:0",
+                pyrlk_enabled=getattr(settings, "pyrlk_enabled", False)
+            )
             if settings.tracking_enabled
             else None
         )

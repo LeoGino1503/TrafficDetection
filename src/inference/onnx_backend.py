@@ -12,9 +12,32 @@ class ONNXBackend(BaseInference):
         self.settings = settings
 
         available = ort.get_available_providers()
+        providers = {
+            "directml": "DmlExecutionProvider",
+            "cuda": "CUDAExecutionProvider"
+        }
+        provider_name = settings.onnx_provider
 
-        if "CUDAExecutionProvider" not in available:
-            raise RuntimeError("CUDAExecutionProvider unavailable")
+        if provider_name == "auto":
+            selected_provider = next(
+                (
+                    provider
+                    for provider in (
+                        "DmlExecutionProvider",
+                        "CUDAExecutionProvider"
+                    )
+                    if provider in available
+                ),
+                None
+            )
+        else:
+            selected_provider = providers[provider_name]
+
+        if selected_provider not in available:
+            raise RuntimeError(
+                f"ONNX provider {selected_provider} unavailable. "
+                f"Available providers: {available}"
+            )
 
         options = ort.SessionOptions()
 
@@ -22,27 +45,32 @@ class ONNXBackend(BaseInference):
             ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         )
 
-        options.intra_op_num_threads = settings.cpu_threads
+        if selected_provider == "DmlExecutionProvider":
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            options.enable_mem_pattern = False
+            provider_options = {"device_id": 0}
+        else:
+            options.intra_op_num_threads = settings.cpu_threads
+            provider_options = {
+                "device_id": 0,
+                "cudnn_conv_algo_search": "HEURISTIC"
+            }
 
-        providers = [
-            (
-                "CUDAExecutionProvider",
-                {
-                    "device_id": 0,
-                    "cudnn_conv_algo_search": "HEURISTIC"
-                }
-            ),
+        execution_providers = [
+            (selected_provider, provider_options),
             "CPUExecutionProvider"
         ]
 
         self.session = ort.InferenceSession(
             str(settings.model_path),
             sess_options=options,
-            providers=providers
+            providers=execution_providers
         )
 
-        if "CUDAExecutionProvider" not in self.session.get_providers():
-            raise RuntimeError("Failed to activate CUDA")
+        if selected_provider not in self.session.get_providers():
+            raise RuntimeError(
+                f"Failed to activate {selected_provider}"
+            )
 
         self.input_name = self.session.get_inputs()[0].name
 
@@ -73,7 +101,27 @@ class ONNXBackend(BaseInference):
             settings.iou
         )
 
-        print("[ONNX] Providers:", self.session.get_providers())
+        self.tracker = None
+        if getattr(settings, "tracking_enabled", False):
+            import torch
+            from ultralytics.engine.results import Boxes
+
+            from src.tracking.object_tracker import ObjectTracker
+
+            self.torch = torch
+            self.boxes_class = Boxes
+            self.tracker = ObjectTracker(
+                settings.tracking_model,
+                device="cpu",
+                pyrlk_enabled=getattr(settings, "pyrlk_enabled", False)
+            )
+
+        print(
+            "[ONNX] Active provider:",
+            selected_provider,
+            "| Providers:",
+            self.session.get_providers()
+        )
 
     def predict(self, frame):
 
@@ -86,10 +134,22 @@ class ONNXBackend(BaseInference):
             {self.input_name: tensor}
         )[0]
 
-        return self.postprocessor.process(
+        detections = self.postprocessor.process(
             outputs,
             frame.shape,
             ratio,
             pad_x,
             pad_y
         )
+
+        if self.tracker is None:
+            return detections
+
+        boxes = self.boxes_class(
+            self.torch.tensor(
+                detections,
+                dtype=self.torch.float32
+            ).reshape(-1, 6),
+            frame.shape[:2]
+        )
+        return self.tracker.update(boxes, frame)

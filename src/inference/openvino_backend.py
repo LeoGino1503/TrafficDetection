@@ -68,6 +68,21 @@ class OpenVINOBackend(BaseInference):
             settings.iou
         )
 
+        self.tracker = None
+        if settings.tracking_enabled:
+            import torch
+            from ultralytics.engine.results import Boxes
+
+            from src.tracking.object_tracker import ObjectTracker
+
+            self.torch = torch
+            self.boxes_class = Boxes
+            self.tracker = ObjectTracker(
+                settings.tracking_model,
+                device="cpu",
+                pyrlk_enabled=getattr(settings, "pyrlk_enabled", False)
+            )
+
         print("[OpenVINO] CPU initialized")
 
     def predict(self, frame):
@@ -82,10 +97,22 @@ class OpenVINOBackend(BaseInference):
 
         outputs = output[self.output_layer]
 
-        return self.postprocessor.process(
+        detections = self.postprocessor.process(
             outputs,
             frame.shape,
             ratio,
             pad_x,
             pad_y
         )
+
+        if self.tracker is None:
+            return detections
+
+        boxes = self.boxes_class(
+            self.torch.tensor(
+                detections,
+                dtype=self.torch.float32
+            ).reshape(-1, 6),
+            frame.shape[:2]
+        )
+        return self.tracker.update(boxes, frame)

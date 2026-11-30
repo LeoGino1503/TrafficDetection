@@ -1,6 +1,4 @@
-from src.inference.onnx_backend import ONNXBackend
-from src.inference.openvino_backend import OpenVINOBackend
-from src.inference.tensorrt_backend import TensorRTBackend
+from importlib import import_module
 
 
 class InferenceFactory:
@@ -9,16 +7,22 @@ class InferenceFactory:
     def create(settings):
 
         backends = {
-            "onnx": ONNXBackend,
-            "openvino": OpenVINOBackend,
-            "tensorrt": TensorRTBackend
+            "onnx": (".onnx_backend", "ONNXBackend"),
+            "openvino": (".openvino_backend", "OpenVINOBackend"),
+            "tensorrt": (".tensorrt_backend", "TensorRTBackend")
         }
 
-        backend_class = backends.get(settings.backend)
+        backend = backends.get(settings.backend)
 
-        if backend_class is None:
+        if backend is None:
             raise ValueError(
                 f"Unsupported backend: {settings.backend}"
             )
+
+        module_name, class_name = backend
+        backend_class = getattr(
+            import_module(module_name, __package__),
+            class_name
+        )
 
         return backend_class(settings)
