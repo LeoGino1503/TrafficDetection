@@ -41,6 +41,11 @@ class ONNXBackend(BaseInference):
                 f"Available providers: {available}"
             )
 
+        tracking_enabled = getattr(settings, "tracking_enabled", False)
+        if selected_provider == "CUDAExecutionProvider" or tracking_enabled:
+            # Load the CUDA and cuDNN libraries bundled with PyTorch before ORT.
+            import torch
+
         options = ort.SessionOptions()
 
         options.graph_optimization_level = (
@@ -110,8 +115,7 @@ class ONNXBackend(BaseInference):
         )
 
         self.tracker = None
-        if getattr(settings, "tracking_enabled", False):
-            import torch
+        if tracking_enabled:
             from ultralytics.engine.results import Boxes
 
             from src.tracking.object_tracker import ObjectTracker

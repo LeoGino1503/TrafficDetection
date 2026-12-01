@@ -1,35 +1,27 @@
 services:
   deepstream:
     build:
-      context: .
-      dockerfile_inline: |
-        FROM nvcr.io/nvidia/deepstream:6.4-samples-multiarch
-        RUN apt-get update \
-            && apt-get install -y --no-install-recommends --reinstall \
-                gstreamer1.0-libav libavcodec58 libavutil56 libswresample3 \
-                libmpg123-0 libvpx7 libx264-163 libx265-199 \
-            && rm -rf /var/lib/apt/lists/*
+      context: ./deploy/deepstream
+
     environment:
-      NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video,graphics"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video,graphics
+      DEEPSTREAM_SOURCE: ${DEEPSTREAM_SOURCE:-mp4}
+      DEEPSTREAM_INPUT: ${DEEPSTREAM_INPUT:-/videos/rtsp_20261127_133309.mp4}
+      DEEPSTREAM_OUTPUT: ${DEEPSTREAM_OUTPUT-/videos/rtsp_20261127_133309_yolo26.mp4}
+      RTSP_URL: ${RTSP_URL:-}
+      RTSP_TRANSPORT: ${RTSP_TRANSPORT:-tcp}
+
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              count: 1
               capabilities: [gpu]
-    working_dir: /opt/nvidia/deepstream/deepstream-6.4/samples/configs/deepstream-app
-    command:
-      - bash
-      - -ec
-      - |
-        nvidia-smi
-        sed -e 's/^batch-size=.*/batch-size=1/' \
-            -e '/^model-engine-file=/d' \
-            config_infer_primary.txt > config_infer_primary_1stream.txt
-        # Decode on the CPU and upload NV12 frames for GPU inference.
-        exec gst-launch-1.0 -e \
-          filesrc location=../../streams/sample_720p.h264 ! h264parse ! avdec_h264 ! \
-          nvvideoconvert ! 'video/x-raw(memory:NVMM),format=NV12' ! mux.sink_0 \
-          nvstreammux name=mux batch-size=1 width=1280 height=720 ! \
-          nvinfer config-file-path=config_infer_primary_1stream.txt ! fakesink sync=false
+
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    volumes:
+      - ./data/video:/videos
+      - ./engines:/engines
+      - ./models:/models:ro

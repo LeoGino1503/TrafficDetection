@@ -2,6 +2,29 @@
 
 Dự án Python đọc hình ảnh từ camera RTSP hoặc video MP4, chạy YOLO để phát hiện đối tượng, gán ID qua nhiều lần quan sát và vẽ đường di chuyển. Kết quả được hiển thị bằng OpenCV; chế độ MP4 có thể ghi thêm video kết quả.
 
+## Chạy nhận diện YOLO26 với DeepStream
+
+Service `deepstream` chạy trên máy Linux x86_64 có GPU NVIDIA, driver và NVIDIA Container Toolkit. Pipeline giải mã video bằng CPU, chạy YOLO26 FP32 qua TensorRT, rồi vẽ nhãn và hộp phát hiện. Khi bật ghi video, pipeline mã hóa H.264 bằng CPU và lưu MP4. [Thông tin môi trường DeepStream 6.4](https://docs.nvidia.com/metropolis/deepstream/DeepStream_6.4_Release_Notes.pdf)
+
+Đặt video trong `data/video/`. Compose ánh xạ thư mục này thành `/videos` trong container. Lệnh sau chạy video mẫu hiện có và ghi kết quả vào `data/video/detected.mp4`.
+
+```bash
+DEEPSTREAM_INPUT=/videos/rtsp_20261127_133309.mp4 \
+DEEPSTREAM_OUTPUT=/videos/detected.mp4 \
+docker compose up --build --exit-code-from deepstream deepstream
+```
+
+Với camera, đặt `RTSP_URL` và `RTSP_TRANSPORT=tcp` (hoặc `udp`) trong `.env`, sau đó chạy:
+
+```bash
+DEEPSTREAM_SOURCE=rtsp DEEPSTREAM_OUTPUT=/videos/camera_yolo26.mp4 \
+docker compose up --build --exit-code-from deepstream deepstream
+```
+
+Dừng bằng Ctrl+C để pipeline hoàn tất tệp MP4. Đặt `DEEPSTREAM_OUTPUT=` để chạy headless, bỏ qua ghi video. Chọn tên đầu ra mới cho mỗi lần ghi.
+
+Pipeline ưu tiên engine `engines/yolo26n_fp32_opset17_1070ti.engine`. Khi cần build engine, DeepStream dùng `models/yolo26-opset17/yolo26n.onnx` với đầu ra FP32 `output0` dạng `[1, 300, 6]`. Trên GPU hoặc phiên bản TensorRT khác, chuyển engine cũ ra khỏi thư mục `engines/` để DeepStream build lại từ ONNX. Thư mục `engines/` cần quyền ghi khi build engine mới.
+
 Điểm vào của ứng dụng là [main.py](main.py). Tài liệu này mô tả luồng `main.py → src/` theo mã nguồn hiện có. File `main copy.py` là một bản triển khai riêng và không được `main.py` gọi.
 
 ## 1. Sơ đồ tổng thể
@@ -249,9 +272,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+Trên Linux, dùng Python của môi trường ảo để cài dependency.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
 Nếu chưa có `.env`, sao chép `.env.example` thành `.env`, rồi điền nguồn video và model. Không chạy lệnh sao chép đè lên `.env` đang sử dụng.
 
-`requirements.txt` đang khai báo ONNX Runtime DirectML, OpenVINO và các gói PyTorch/CUDA. Muốn dùng ONNX CUDA hoặc TensorRT cần runtime/provider tương ứng thực sự hoạt động trong môi trường; việc có lựa chọn backend trong code không bảo đảm máy đã có đủ dependency. Một số gói, trong đó có Ultralytics, chưa khóa phiên bản nên cần lưu ý khả năng tương thích với các API nội bộ mà tracker tùy biến sử dụng.
+`requirements.txt` cài ONNX Runtime DirectML trên Windows và ONNX Runtime CUDA trên Linux. Trên Linux, nếu `.env` đang đặt `ONNX_PROVIDER=directml`, đổi thành `ONNX_PROVIDER=auto` hoặc `ONNX_PROVIDER=cuda`. Backend ONNX CUDA dùng thư viện CUDA 12 và cuDNN 9 từ bản PyTorch CUDA tương thích. TensorRT cần runtime tương ứng. Một số gói, trong đó có Ultralytics, chưa khóa phiên bản nên cần lưu ý khả năng tương thích với các API nội bộ mà tracker tùy biến sử dụng.
 
 Ví dụ cấu hình RTSP với ONNX DirectML:
 
