@@ -68,10 +68,10 @@ class DrawWorker:
                 getattr(
                     settings,
                     "tracking_trail_lost_retention_frames",
-                    60
+                    3
                 )
                 if settings is not None
-                else 60
+                else 3
             ),
             class_change_confirm_frames=(
                 getattr(
@@ -116,14 +116,16 @@ class DrawWorker:
                 detections = self.shared.detections
                 result_id = self.shared.result_id
 
-                if frame is not None:
-                    frame = frame.copy()
-                    detections = list(detections)
+                if frame is not None and result_id != self.last_result_id:
+                    pending = list(self.shared.pending_trail_updates)
+                    self.shared.pending_trail_updates.clear()
 
             if frame is not None and result_id != self.last_result_id:
-
+                # Even when rendering skips images, count each inference's IDs.
+                for frame_shape, previous_detections in pending[:-1]:
+                    self.drawer.update_trails(frame_shape, previous_detections)
                 frame = self.drawer.draw(
-                    frame,
+                    frame.copy(),
                     detections
                 )
 

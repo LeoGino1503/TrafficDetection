@@ -19,15 +19,15 @@ onnxruntime-directml
 # ==========================================
 # NVIDIA CUDA 11 Runtime
 # ==========================================
-# nvidia-cuda-runtime-cu11
-# nvidia-cublas-cu11
-# nvidia-curand-cu11
-# nvidia-cufft-cu11
+nvidia-cuda-runtime-cu11
+nvidia-cublas-cu11
+nvidia-curand-cu11
+nvidia-cufft-cu11
 
 # ==========================================
 # NVIDIA cuDNN 8
 # ==========================================
-nvidia-cudnn-cu11==8.9.6.50
+nvidia-cudnn-cu11==8.9.5.29
 
 # ==========================================
 # PyTorch

@@ -5,9 +5,15 @@
 # Docs: https://docs.ultralytics.com/modes/track
 
 tracker_type: botsort # (str) Tracker backend: botsort
-track_high_thresh: 0.1 # (float) First-stage match threshold; raise for cleaner tracks, lower to keep more
+# Expand person boxes around their centers for tracking.
+# 1.2 = width/height +20%; 5 = five times the width and height.
+class_box_scales:
+  0: 1.2
+# Show expanded boxes on screen and in annotated video, including unconfirmed detections.
+display_scaled_boxes: True
+track_high_thresh: 0.2 # (float) First-stage match threshold; raise for cleaner tracks, lower to keep more
 track_low_thresh: 0.05 # (float) Second-stage threshold for low-score matches; balances recovery vs drift
-new_track_thresh: 0.1 # (float) Start a new track if no match ≥ this; higher reduces false tracks
+new_track_thresh: 0.2 # (float) Start a new track if no match ≥ this; higher reduces false tracks
 track_buffer: 60 # (int) Frames to keep lost tracks alive; higher handles occlusion, increases ID switches risk
 match_thresh: 0.85 # (float) Association similarity threshold (IoU/cost); tune with detector quality
 fuse_score: False # (bool) Fuse detection score with motion/IoU for matching; stabilizes weak detections
@@ -21,17 +27,26 @@ gmc_method: sparseOptFlow # (str) Global motion compensation: sparseOptFlow|orb|
 # with_reid: False # (bool) Enable ReID model use; needs extra model and compute
 # model: auto # (str) ReID model name/path; "auto" uses detector features if available
 
-with_reid: False
-proximity_thresh: 0.1
-appearance_thresh: 0.75
+with_reid: True
+proximity_thresh: 0.5
+appearance_thresh: 0.5
 model: auto
 
-# Distance fallback runs only after the first-stage IoU association.
+# Minimum confidence to publish an ID on the first observation by COCO class.
+first_hit_thresholds:
+  0: 0.35 # person: publish ID immediately at the configured detector confidence
+  3: 0.35 # motorcycle
+
+# Recover approaching vehicles when box movement/growth makes IoU too low.
+# Distance fallback follows IoU matching for active and unconfirmed tracks.
 distance_association_enabled: True
-distance_max_normalized: 3.0 # Max distance relative to the detection-box diagonal
-distance_max_displacement_px: 250.0 # Hard upper bound in frame pixels
+distance_max_normalized: 6.0 # Max distance relative to the detection-box diagonal
+distance_max_displacement_px: 400.0 # Hard upper bound in frame pixels
 distance_gate_growth_per_missed_frame: 0.25 # Increase per missed tracker update
 distance_max_gate_growth: 2.0 # Cap the missed-frame gate multiplier
 distance_max_velocity_error: null # Optional px/update velocity-error gate
 distance_min_direction_cosine: null # Optional direction cosine threshold [-1, 1]
 distance_association_debug: False # Log fallback associations to stdout
+
+# Verify long jumps between detections using the object's image crop.
+long_jump_classes: [0, 2, 3, 5, 7] # COCO person, car, motorcycle, bus, truck

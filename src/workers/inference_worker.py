@@ -30,22 +30,9 @@ class InferenceWorker:
 
         inference_fps = 0.0
         last_inference_time = 0.0
+        last_result_frame_id = -1
 
         while self.shared.running:
-
-            # Get latest frame
-            with self.shared.lock:
-
-                frame = self.shared.frame
-                frame_id = self.shared.frame_id
-
-                if frame is not None:
-                    frame = frame.copy()
-
-            if frame is None or frame_id == self.last_frame_id:
-
-                time.sleep(0.001)
-                continue
 
             now = time.perf_counter()
             remaining = self.min_inference_interval - (
@@ -56,6 +43,24 @@ class InferenceWorker:
                 time.sleep(remaining)
                 continue
 
+            with self.shared.lock:
+                frame = self.shared.frame
+                frame_id = self.shared.frame_id
+                history = [
+                    gray
+                    for source_id, gray in self.shared.flow_frames
+                    if last_result_frame_id < source_id < frame_id
+                ]
+
+            if frame is None or frame_id == self.last_frame_id:
+                time.sleep(0.001)
+                continue
+
+            # A gap larger than the buffer cannot be traversed frame by frame.
+            consecutive = (
+                last_result_frame_id >= 0
+                and len(history) == frame_id - last_result_frame_id - 1
+            )
             self.last_frame_id = frame_id
 
             try:
@@ -63,7 +68,14 @@ class InferenceWorker:
                 start = time.perf_counter()
                 last_inference_time = start
 
-                detections = self.model.predict(frame)
+                frame = frame.copy()
+                if history and consecutive:
+                    detections = self.model.predict(
+                        frame, intermediate_frames=history
+                    )
+                else:
+                    detections = self.model.predict(frame)
+                last_result_frame_id = frame_id
 
                 inference_ms = (
                     time.perf_counter() - start
@@ -87,6 +99,7 @@ class InferenceWorker:
                     self.shared.result_frame = frame
 
                     self.shared.detections = detections
+                    self.shared.pending_trail_updates.append((frame.shape, detections))
 
                     self.shared.result_id = frame_id
 

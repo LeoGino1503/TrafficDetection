@@ -19,7 +19,7 @@ class Drawer:
         max_sampling_distance=15,
         screen_margin=20,
         outside_confirm_frames=3,
-        lost_retention_frames=60,
+        lost_retention_frames=3,
         class_change_confirm_frames=3,
         allow_class_change=False
     ):
@@ -56,15 +56,26 @@ class Drawer:
             int(red * 255)
         )
 
-    def draw(self, frame, detections):
-
+    def update_trails(self, frame_shape, detections):
         self.frame_count += 1
-        frame_height, frame_width = frame.shape[:2]
-        current_classes = {}
+        if not self.trail_enabled:
+            return {}
 
-        if self.trail_enabled:
-            self.trail_manager.prune(self.frame_count)
+        frame_height, frame_width = frame_shape[:2]
+        tracked = [d for d in detections if len(d) == 7]
+        current_classes = {int(d[6]): int(d[5]) for d in tracked}
+        self.trail_manager.prune(self.frame_count, current_classes)
+        for x1, y1, x2, y2, _, class_id, track_id in tracked:
+            self.trail_manager.update(
+                track_id, (int(x1), int(y1), int(x2), int(y2)), class_id,
+                frame_width, frame_height, self.frame_count,
+            )
+        self.trail_manager.prune_missing_exits(self.frame_count, current_classes)
+        return current_classes
 
+    def draw(self, frame, detections):
+        detections = tuple(detections)
+        current_classes = self.update_trails(frame.shape, detections)
         for detection in detections:
 
             if len(detection) == 7:
@@ -94,16 +105,6 @@ class Drawer:
 
             if track_id is not None:
                 track_id = int(track_id)
-                if self.trail_enabled:
-                    current_classes[track_id] = class_id
-                    self.trail_manager.update(
-                        track_id,
-                        (x1, y1, x2, y2),
-                        class_id,
-                        frame_width,
-                        frame_height,
-                        self.frame_count
-                    )
 
             label = (
                 f"ID {track_id} | Class {class_id}: {confidence:.2f}"

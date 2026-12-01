@@ -121,9 +121,8 @@ class MP4Reader:
             if self.writer is None:
                 self._open_writer(frame, fps)
 
+            self.shared.publish_frame(frame)
             with self.shared.lock:
-                self.shared.frame = frame
-                self.shared.frame_id += 1
                 output_frame = (
                     self.shared.drawn_frame.copy()
                     if self.shared.drawn_frame is not None

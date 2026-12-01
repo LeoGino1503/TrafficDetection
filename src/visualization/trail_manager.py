@@ -13,7 +13,7 @@ class TrailManager:
         max_sampling_distance=15,
         screen_margin=20,
         outside_confirm_frames=3,
-        lost_retention_frames=60,
+        lost_retention_frames=3,
         class_change_confirm_frames=3,
         allow_class_change=False
     ):
@@ -50,12 +50,18 @@ class TrailManager:
                 "class_change_confirm_frames must be greater than zero"
             )
 
-    def prune(self, frame_number):
+    def prune(self, frame_number, observed_ids=()):
         expired_keys = []
         for trail_key, trail in self.trails.items():
+            track_id = trail["track_id"]
+            observed = (
+                track_id in observed_ids
+                and self._current_trail_keys.get(track_id) == trail_key
+            )
+            missed_frames = frame_number - trail["last_seen_frame"]
             if (
-                frame_number - trail["last_update_frame"]
-                > self.lost_retention_frames
+                missed_frames > self.lost_retention_frames
+                or (missed_frames == self.lost_retention_frames and not observed)
             ):
                 expired_keys.append(trail_key)
         for trail_key in expired_keys:
@@ -111,6 +117,7 @@ class TrailManager:
                 frame_number
             )
 
+        trail["last_seen_frame"] = frame_number
         if trail["class_id"] != class_id:
             return self._handle_class_mismatch(
                 trail_key,
@@ -125,7 +132,6 @@ class TrailManager:
 
         self._clear_pending_class(trail)
         return self._update_trail(
-            trail_key,
             trail,
             box,
             frame_width,
@@ -136,6 +142,20 @@ class TrailManager:
     def get_current_trail(self, track_id):
         trail_key = self._current_trail_keys.get(int(track_id))
         return self.trails.get(trail_key)
+
+    def prune_missing_exits(self, frame_number, observed_ids):
+        # Wait until all current observations have been applied. A track that
+        # reappears on the confirmation frame is still visible.
+        exited_ids = [
+            track_id
+            for track_id, trail_key in self._current_trail_keys.items()
+            if track_id not in observed_ids
+            and self.trails[trail_key]["exit_expected"]
+            and frame_number - self.trails[trail_key]["last_seen_frame"]
+            >= self.outside_confirm_frames
+        ]
+        for track_id in exited_ids:
+            self._confirm_exit(track_id, frame_number)
 
     def _start_trail(
         self,
@@ -156,9 +176,12 @@ class TrailManager:
             "class_name": class_name,
             "points": deque(maxlen=self.max_points_per_track),
             "last_update_frame": frame_number,
+            "last_seen_frame": frame_number,
             "state": "active",
             "last_observed_center": None,
             "last_observed_frame": None,
+            "last_observed_box": None,
+            "exit_expected": False,
             "outside_count": 0,
             "pending_class_id": None,
             "pending_class_name": None,
@@ -168,7 +191,6 @@ class TrailManager:
         self.trails[trail_key] = trail
         self._current_trail_keys[track_id] = trail_key
         return self._update_trail(
-            trail_key,
             trail,
             box,
             frame_width,
@@ -224,7 +246,6 @@ class TrailManager:
 
     def _update_trail(
         self,
-        trail_key,
         trail,
         box,
         frame_width,
@@ -240,18 +261,33 @@ class TrailManager:
                 trail["outside_count"] = 0
             trail["outside_count"] += 1
             if trail["outside_count"] >= self.outside_confirm_frames:
-                self._remove_trail(trail_key)
-                self._exited_track_ids[trail["track_id"]] = frame_number
+                self._confirm_exit(trail["track_id"], frame_number)
                 return None
             return trail
 
         trail["outside_count"] = 0
+        previous_box = trail["last_observed_box"]
+        previous_observation = trail["last_observed_frame"]
+        trail["exit_expected"] = (
+            previous_box is not None
+            and previous_observation < frame_number
+            and self._moving_outside(
+                previous_box, box, frame_width, frame_height,
+                frame_number - previous_observation,
+            )
+        )
+        trail["last_observed_box"] = box
         center = (
             int((box[0] + box[2]) / 2),
             int((box[1] + box[3]) / 2)
         )
         self._append_point(trail, center, frame_number)
         return trail
+
+    def _confirm_exit(self, track_id, frame_number):
+        for key in [key for key in self.trails if key[0] == track_id]:
+            self._remove_trail(key)
+        self._exited_track_ids[track_id] = frame_number
 
     def _remove_trail(self, trail_key):
         trail = self.trails.pop(trail_key, None)
@@ -275,6 +311,24 @@ class TrailManager:
             or box[0] > frame_width + margin
             or box[3] < -margin
             or box[1] > frame_height + margin
+        )
+
+    def _moving_outside(self, previous_box, box, width, height, elapsed_frames):
+        x1, y1, x2, y2 = box
+        old_x1, old_y1, old_x2, old_y2 = previous_box
+        # Each tuple describes one edge: distance to the leading side of the
+        # box, distance to its trailing side, and outward movement of that side.
+        edges = (
+            (x1, x2, old_x2 - x2),
+            (width - 1 - x2, width - x1, x1 - old_x1),
+            (y1, y2, old_y2 - y2),
+            (height - 1 - y2, height - y1, y1 - old_y1),
+        )
+        return any(
+            leading <= self.screen_margin
+            and movement > 0
+            and trailing * elapsed_frames <= movement * self.outside_confirm_frames
+            for leading, trailing, movement in edges
         )
 
     def _append_point(self, trail, center, frame_number):

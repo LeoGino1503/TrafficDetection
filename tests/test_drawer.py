@@ -1,7 +1,9 @@
 import numpy as np
 
+from src.core.shared_data import SharedData
 from src.visualization.drawer import Drawer
 from src.visualization.trail_manager import TrailManager
+from src.workers.draw_worker import DrawWorker
 
 
 def current_trail(manager, track_id):
@@ -55,6 +57,49 @@ def test_trail_remains_visible_during_temporary_detection_gap():
     assert np.any(gap_frame)
 
 
+def test_occluded_id_loses_its_trail_on_the_third_inference_result():
+    drawer = Drawer()
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    drawer.draw(frame.copy(), [(25, 30, 45, 50, 0.9, 3, 7)])
+    drawer.draw(frame.copy(), [(40, 30, 60, 50, 0.9, 3, 7)])
+    # A box without an ID counts as a miss, even if the detector still sees it.
+    for _ in range(2):
+        drawer.draw(frame.copy(), [(40, 30, 60, 50, 0.9, 3)])
+        assert current_trail(drawer.trail_manager, 7) is not None
+
+    assert not np.any(drawer.draw(frame.copy(), []))
+    assert current_trail(drawer.trail_manager, 7) is None
+
+
+def test_skipped_renders_still_count_three_inference_results_without_an_id():
+    shared = SharedData()
+    worker = DrawWorker(shared)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    worker.drawer.draw(frame.copy(), [(25, 30, 45, 50, 0.9, 3, 7)])
+    worker.drawer.draw(frame.copy(), [(40, 30, 60, 50, 0.9, 3, 7)])
+    old_trail = current_trail(worker.drawer.trail_manager, 7)
+
+    detections = [(45, 30, 65, 50, 0.9, 3, 7)]
+    shared.result_frame = frame
+    shared.result_id = 40
+    shared.detections = detections
+    shared.pending_trail_updates.extend(
+        (frame.shape, rows) for rows in ([], [], [], detections)
+    )
+    render = worker.drawer.draw
+
+    def draw_latest(frame, rows):
+        shared.running = False
+        return render(frame, rows)
+
+    worker.drawer.draw = draw_latest
+    worker._run()
+
+    fresh_trail = current_trail(worker.drawer.trail_manager, 7)
+    assert fresh_trail["generation"] != old_trail["generation"]
+    assert list(fresh_trail["points"]) == [(55, 40)]
+
+
 def test_trail_is_deleted_after_confirmed_screen_exit():
     drawer = Drawer(
         screen_margin=20,
@@ -70,6 +115,44 @@ def test_trail_is_deleted_after_confirmed_screen_exit():
     assert current_trail(drawer.trail_manager, 7) is None
     drawer.draw(frame, [(125, 10, 145, 30, 0.9, 2, 7)])
     assert current_trail(drawer.trail_manager, 7) is None
+
+
+def test_trail_disappears_when_clipped_object_moves_offscreen():
+    boxes_by_edge = (
+        ((28, 40, 58, 60), (0, 40, 28, 60)),
+        ((42, 40, 72, 60), (72, 40, 99, 60)),
+        ((40, 28, 60, 58), (40, 0, 60, 28)),
+        ((40, 42, 60, 72), (40, 72, 60, 99)),
+    )
+    blank = np.zeros((100, 100, 3), dtype=np.uint8)
+    for before, at_edge in boxes_by_edge:
+        drawer = Drawer(screen_margin=0, outside_confirm_frames=3)
+        for box in (before, at_edge):
+            drawer.draw(blank.copy(), [(*box, 0.9, 3, 7)])
+        for _ in range(2):
+            assert np.any(drawer.draw(blank.copy(), []))
+
+        assert not np.any(drawer.draw(blank.copy(), []))
+        assert current_trail(drawer.trail_manager, 7) is None
+        drawer.draw(blank.copy(), [(*before, 0.9, 3, 7)])
+        assert len(current_trail(drawer.trail_manager, 7)["points"]) == 1
+
+
+def test_track_seen_again_on_exit_confirmation_frame_keeps_trail():
+    drawer = Drawer(outside_confirm_frames=3)
+    blank = np.zeros((100, 100, 3), dtype=np.uint8)
+    at_edge = (72, 40, 99, 60, 0.9, 3, 7)
+    drawer.draw(blank.copy(), [(42, 40, 72, 60, 0.9, 3, 7)])
+    drawer.draw(blank.copy(), [at_edge])
+    original = current_trail(drawer.trail_manager, 7)
+    for _ in range(2):
+        drawer.draw(blank.copy(), [])
+    drawer.draw(blank.copy(), [at_edge])
+    assert current_trail(drawer.trail_manager, 7) is original
+    # The observation resets the consecutive miss count.
+    for _ in range(2):
+        drawer.draw(blank.copy(), [])
+    assert current_trail(drawer.trail_manager, 7) is original
 
 
 def test_trail_inside_screen_survives_many_detected_updates():
@@ -133,12 +216,12 @@ def test_screen_margin_keeps_boundary_track_inside():
 def test_lost_trail_expires_after_configured_retention():
     manager = TrailManager(lost_retention_frames=2)
     manager.update(7, (10, 10, 30, 30), 2, 100, 100, 1)
-    manager.prune(3)
+    manager.prune(2)
     assert current_trail(manager, 7) is not None
-    manager.prune(4)
+    manager.prune(3)
 
     assert current_trail(manager, 7) is None
-    manager.update(7, (50, 10, 70, 30), 2, 100, 100, 4)
+    manager.update(7, (50, 10, 70, 30), 2, 100, 100, 3)
     assert list(current_trail(manager, 7)["points"]) == [(60, 20)]
 
 

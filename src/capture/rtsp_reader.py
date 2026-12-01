@@ -49,7 +49,7 @@ class RTSPReader:
 
         os.environ.setdefault(
             "OPENCV_FFMPEG_CAPTURE_OPTIONS",
-            "rtsp_transport;tcp"
+            f"rtsp_transport;{self.settings.rtsp_transport}"
         )
 
         params = [
@@ -143,10 +143,7 @@ class RTSPReader:
                     time.sleep(self.settings.reconnect_delay)
                     continue
 
-                with self.shared.lock:
-
-                    self.shared.frame = frame
-                    self.shared.frame_id += 1
+                self.shared.publish_frame(frame)
 
             except Exception as e:
 

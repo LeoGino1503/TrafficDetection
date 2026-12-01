@@ -10,3 +10,5 @@ models/*.onnx
 .DS_Store
 runs/
 data/tracker_tests/
+data/roi_ab/
+*.mp4

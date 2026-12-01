@@ -3,6 +3,7 @@ import onnxruntime as ort
 from src.inference.base import BaseInference
 from src.inference.preprocessor import Preprocessor
 from src.inference.postprocessor import Postprocessor
+from src.inference.roi import InferenceROI
 
 
 class ONNXBackend(BaseInference):
@@ -10,6 +11,7 @@ class ONNXBackend(BaseInference):
     def __init__(self, settings):
 
         self.settings = settings
+        self.roi = InferenceROI.from_settings(settings)
 
         available = ort.get_available_providers()
         providers = {
@@ -79,7 +81,13 @@ class ONNXBackend(BaseInference):
         if len(input_shape) != 4:
             raise RuntimeError(f"Invalid input shape: {input_shape}")
 
-        if input_shape[0] != 1 or input_shape[1] != 3:
+        if (
+            isinstance(input_shape[0], int)
+            and input_shape[0] != 1
+        ) or (
+            isinstance(input_shape[1], int)
+            and input_shape[1] != 3
+        ):
             raise RuntimeError(f"Expected [1,3,H,W], got {input_shape}")
 
         height = (
@@ -122,11 +130,17 @@ class ONNXBackend(BaseInference):
             "| Providers:",
             self.session.get_providers()
         )
+        print(f"[ONNX] Input: {width}x{height} | configured IMGSZ={settings.imgsz}")
+        if settings.imgsz != height or settings.imgsz != width:
+            print("[ONNX] Model dimensions override IMGSZ for fixed input axes")
+        if self.roi.enabled:
+            print(f"[ROI] Enabled: {self.roi.box} (normalized source coordinates)")
 
-    def predict(self, frame):
+    def predict(self, frame, **tracking_options):
 
+        inference_frame, offset = self._prepare_frame(frame)
         tensor, ratio, pad_x, pad_y = (
-            self.preprocessor.process(frame)
+            self.preprocessor.process(inference_frame)
         )
 
         outputs = self.session.run(
@@ -136,11 +150,12 @@ class ONNXBackend(BaseInference):
 
         detections = self.postprocessor.process(
             outputs,
-            frame.shape,
+            inference_frame.shape,
             ratio,
             pad_x,
             pad_y
         )
+        detections = self._restore_detections(detections, offset)
 
         if self.tracker is None:
             return detections
@@ -152,4 +167,4 @@ class ONNXBackend(BaseInference):
             ).reshape(-1, 6),
             frame.shape[:2]
         )
-        return self.tracker.update(boxes, frame)
+        return self.tracker.update(boxes, frame, **tracking_options)

@@ -1,8 +1,10 @@
 import numpy as np
 
 from ultralytics import YOLO
+from ultralytics.engine.results import Boxes
 
 from src.inference.base import BaseInference
+from src.inference.roi import InferenceROI
 from src.tracking.object_tracker import ObjectTracker
 
 
@@ -11,6 +13,7 @@ class TensorRTBackend(BaseInference):
     def __init__(self, settings):
 
         self.settings = settings
+        self.roi = InferenceROI.from_settings(settings)
 
         self.model = YOLO(
             str(settings.model_path),
@@ -43,11 +46,14 @@ class TensorRTBackend(BaseInference):
         )
 
         print("[TensorRT] Engine initialized")
+        if self.roi.enabled:
+            print(f"[ROI] Enabled: {self.roi.box} (normalized source coordinates)")
 
-    def predict(self, frame):
+    def predict(self, frame, **tracking_options):
 
+        inference_frame, offset = self._prepare_frame(frame)
         predict_options = {
-            "source": frame,
+            "source": inference_frame,
             "imgsz": self.settings.imgsz,
             "conf": self.settings.conf,
             "iou": self.settings.iou,
@@ -59,15 +65,21 @@ class TensorRTBackend(BaseInference):
 
         if not results:
             return (
-                self.tracker.update(None, frame)
+                self.tracker.update(None, frame, **tracking_options)
                 if self.tracker is not None
                 else []
             )
 
         boxes = results[0].boxes
 
+        if boxes is not None and inference_frame is not frame:
+            data = boxes.data.clone()
+            data[:, [0, 2]] += offset[0]
+            data[:, [1, 3]] += offset[1]
+            boxes = Boxes(data, frame.shape[:2])
+
         if self.tracker is not None:
-            return self.tracker.update(boxes, frame)
+            return self.tracker.update(boxes, frame, **tracking_options)
 
         if boxes is None or len(boxes) == 0:
             return []

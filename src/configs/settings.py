@@ -2,6 +2,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
+from src.inference.roi import InferenceROI
+
 
 class Settings:
 
@@ -34,6 +36,9 @@ class Settings:
             "RTSP_ENABLED", "true"
         ).strip().lower() == "true"
         self.rtsp_url = os.getenv("RTSP_URL")
+        self.rtsp_transport = os.getenv(
+            "RTSP_TRANSPORT", "udp"
+        ).strip().lower()
 
         self.reconnect_delay = 2
 
@@ -63,6 +68,14 @@ class Settings:
         self.conf = float(os.getenv("CONF", 0.5))
         self.iou = float(os.getenv("IOU", 0.45))
 
+        roi_enabled = os.getenv("ROI_ENABLED", "false").strip().lower()
+        if roi_enabled not in {"true", "false"}:
+            raise ValueError("ROI_ENABLED must be True or False")
+        self.roi_enabled = roi_enabled == "true"
+        self.roi_box = InferenceROI.parse_box(
+            os.getenv("ROI_BOX", "0,0,1,1")
+        )
+
         tracking_enabled = os.getenv(
             "TRACKING_ENABLED", "false"
         ).strip().lower()
@@ -74,7 +87,7 @@ class Settings:
 
         self.tracking_enabled = tracking_enabled == "true"
         self.tracking_model = os.getenv(
-            "TRACKING_MODEL", "bytetrack.yaml"
+            "TRACKING_MODEL", "customtrack.yaml"
         ).strip()
 
         pyrlk_enabled = os.getenv(
@@ -127,7 +140,7 @@ class Settings:
             os.getenv("TRACKING_TRAIL_OUTSIDE_CONFIRM_FRAMES", "3")
         )
         self.tracking_trail_lost_retention_frames = int(
-            os.getenv("TRACKING_TRAIL_LOST_RETENTION_FRAMES", "60")
+            os.getenv("TRACKING_TRAIL_LOST_RETENTION_FRAMES", "3")
         )
         allow_class_change = os.getenv(
             "TRACKING_TRAIL_ALLOW_CLASS_CHANGE", "false"
@@ -201,6 +214,8 @@ class Settings:
         elif self.rtsp_enabled:
             if not self.rtsp_url:
                 raise ValueError("RTSP_URL is not configured")
+            if self.rtsp_transport not in {"tcp", "udp"}:
+                raise ValueError("RTSP_TRANSPORT must be tcp or udp")
         else:
             raise ValueError(
                 "Enable either RTSP_ENABLED or MP4_ENABLED"

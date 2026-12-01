@@ -18,7 +18,7 @@ class PipelineManager:
     def __init__(self, settings):
 
         self.settings = settings
-        self.shared = SharedData()
+        self.shared = SharedData(optical_flow=settings.pyrlk_enabled)
 
         print("[PIPELINE] Initializing inference backend...")
 
