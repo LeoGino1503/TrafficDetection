@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local models, recordings, and benchmark artifacts
+*.onnx
+*.pt
+*.engine
+*.mp4
+/runs/
+/deepstream-yolo26/DeepStream-Yolo/
+/.venv-*/

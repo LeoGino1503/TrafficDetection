@@ -1,0 +1,4 @@
+**
+!deploy/
+!deploy/deepstream/
+!deploy/deepstream/**

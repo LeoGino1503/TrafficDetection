@@ -1,0 +1,13 @@
+services:
+  deepstream:
+    image: ${TRAFFIC_IMAGE:-traffic-deepstream-new:6.4}
+    build:
+      context: .
+      dockerfile: deploy/deepstream/Dockerfile
+    gpus: all
+    hostname: ${TRAFFIC_HOSTNAME:-traffic-deepstream}
+    logging:
+      driver: none
+    init: false
+    stop_signal: SIGINT
+    stop_grace_period: 10s

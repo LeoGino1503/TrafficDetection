@@ -1,0 +1,9 @@
+-r requirements.txt
+# Linux x86_64, Python 3.11, CUDA 11.8 / cuDNN 8 (including Pascal).
+onnxruntime-gpu==1.18.0
+nvidia-cublas-cu11==11.11.3.6
+nvidia-cuda-runtime-cu11==11.8.89
+nvidia-cuda-nvrtc-cu11==11.8.89
+nvidia-cudnn-cu11==8.9.6.50
+nvidia-cufft-cu11==10.9.0.58
+nvidia-curand-cu11==10.3.0.86

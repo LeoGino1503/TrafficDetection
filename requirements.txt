@@ -1,0 +1,13 @@
+# Install exactly one ONNX Runtime wheel separately. See README.
+numpy>=1.26.4,<2
+opencv-python>=4.9,<4.12
+onnx>=1.16,<2
+psutil>=5.9,<8
+nvidia-ml-py>=12
+python-dotenv>=1,<2
+openpyxl>=3.1,<4
+av>=17,<18
+ultralytics==8.4.224
+lap>=0.5,<1
+scipy>=1.11,<2
+XlsxWriter>=3.2,<4
