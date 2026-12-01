@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "Z:\\Atoma\\datasets",
+  "weights_dir": "Z:\\Atoma\\Streaming RTSP\\weights",
+  "runs_dir": "Z:\\Atoma\\Streaming RTSP\\runs",
+  "uuid": "a5c6ba492c000f13256e26caeb74ce2e8db7f3a3c94b79762653c670fdd6af55",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}

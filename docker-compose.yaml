@@ -1,0 +1,35 @@
+services:
+  deepstream:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM nvcr.io/nvidia/deepstream:6.4-samples-multiarch
+        RUN apt-get update \
+            && apt-get install -y --no-install-recommends --reinstall \
+                gstreamer1.0-libav libavcodec58 libavutil56 libswresample3 \
+                libmpg123-0 libvpx7 libx264-163 libx265-199 \
+            && rm -rf /var/lib/apt/lists/*
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video,graphics"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    working_dir: /opt/nvidia/deepstream/deepstream-6.4/samples/configs/deepstream-app
+    command:
+      - bash
+      - -ec
+      - |
+        nvidia-smi
+        sed -e 's/^batch-size=.*/batch-size=1/' \
+            -e '/^model-engine-file=/d' \
+            config_infer_primary.txt > config_infer_primary_1stream.txt
+        # Decode on the CPU and upload NV12 frames for GPU inference.
+        exec gst-launch-1.0 -e \
+          filesrc location=../../streams/sample_720p.h264 ! h264parse ! avdec_h264 ! \
+          nvvideoconvert ! 'video/x-raw(memory:NVMM),format=NV12' ! mux.sink_0 \
+          nvstreammux name=mux batch-size=1 width=1280 height=720 ! \
+          nvinfer config-file-path=config_infer_primary_1stream.txt ! fakesink sync=false
