@@ -260,7 +260,7 @@ class Display:
 
                     cv2.putText(
                         frame,
-                        "WAITING FOR RTSP STREAM...",
+                        "WAITING FOR VIDEO SOURCE...",
                         (50, 100),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         1,

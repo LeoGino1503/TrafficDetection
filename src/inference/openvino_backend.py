@@ -1,3 +1,5 @@
+import time
+
 import openvino as ov
 
 from src.inference.base import BaseInference
@@ -58,8 +60,10 @@ class OpenVINOBackend(BaseInference):
             config
         )
 
+        self.infer_request = self.compiled_model.create_infer_request()
         self.input_layer = self.compiled_model.input(0)
         self.output_layer = self.compiled_model.output(0)
+        self.openvino_config = config
 
         self.preprocessor = Preprocessor(width, height)
 
@@ -83,20 +87,48 @@ class OpenVINOBackend(BaseInference):
                 pyrlk_enabled=getattr(settings, "pyrlk_enabled", False)
             )
 
-        print("[OpenVINO] CPU initialized")
+        execution_devices = self.compiled_model.get_property(
+            "EXECUTION_DEVICES"
+        )
+        print(
+            f"[OpenVINO] CPU initialized; input={width}x{height}; "
+            f"precision={model.input(0).element_type}; "
+            f"threads={settings.cpu_threads}; "
+            f"execution_devices={execution_devices}"
+        )
+
+        if settings.imgsz != height or settings.imgsz != width:
+            print(
+                f"[OpenVINO] Configured imgsz={settings.imgsz} is ignored "
+                f"for this fixed-shape model"
+            )
 
     def predict(self, frame):
+        return self._predict(frame)
 
+    def predict_profiled(self, frame):
+        timings = {}
+        detections = self._predict(frame, timings)
+        return detections, timings
+
+    def _predict(self, frame, timings=None):
+        start = time.perf_counter() if timings is not None else 0.0
         tensor, ratio, pad_x, pad_y = (
             self.preprocessor.process(frame)
         )
+        if timings is not None:
+            timings["preprocessing"] = (time.perf_counter() - start) * 1000
 
-        output = self.compiled_model({
+        start = time.perf_counter() if timings is not None else 0.0
+        outputs = self.infer_request.infer({
             self.input_layer: tensor
-        })
+        })[self.output_layer]
+        if timings is not None:
+            timings["OpenVINO inference"] = (
+                time.perf_counter() - start
+            ) * 1000
 
-        outputs = output[self.output_layer]
-
+        start = time.perf_counter() if timings is not None else 0.0
         detections = self.postprocessor.process(
             outputs,
             frame.shape,
@@ -104,15 +136,22 @@ class OpenVINOBackend(BaseInference):
             pad_x,
             pad_y
         )
+        if timings is not None:
+            timings["YOLO postprocessing"] = (
+                time.perf_counter() - start
+            ) * 1000
 
-        if self.tracker is None:
-            return detections
+        start = time.perf_counter() if timings is not None else 0.0
+        if self.tracker is not None:
+            boxes = self.boxes_class(
+                self.torch.tensor(
+                    detections,
+                    dtype=self.torch.float32
+                ).reshape(-1, 6),
+                frame.shape[:2]
+            )
+            detections = self.tracker.update(boxes, frame)
+        if timings is not None:
+            timings["tracking"] = (time.perf_counter() - start) * 1000
 
-        boxes = self.boxes_class(
-            self.torch.tensor(
-                detections,
-                dtype=self.torch.float32
-            ).reshape(-1, 6),
-            frame.shape[:2]
-        )
-        return self.tracker.update(boxes, frame)
+        return detections

@@ -11,6 +11,7 @@ class SharedData:
         self.frame = None
         self.frame_id = 0
         self.connected = False
+        self.mp4_fps = 0.0
 
         # Inference
         self.result_frame = None

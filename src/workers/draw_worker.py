@@ -25,6 +25,71 @@ class DrawWorker:
                 getattr(settings, "tracking_trail_thickness", 2)
                 if settings is not None
                 else 2
+            ),
+            max_points_per_track=(
+                getattr(
+                    settings,
+                    "tracking_trail_max_points",
+                    getattr(settings, "tracking_trail_length", 30)
+                )
+                if settings is not None
+                else 30
+            ),
+            min_point_distance=(
+                getattr(settings, "tracking_trail_min_point_distance", 5)
+                if settings is not None
+                else 5
+            ),
+            adaptive_sampling=(
+                getattr(settings, "tracking_trail_adaptive_sampling", True)
+                if settings is not None
+                else True
+            ),
+            max_sampling_distance=(
+                getattr(settings, "tracking_trail_max_sampling_distance", 15)
+                if settings is not None
+                else 15
+            ),
+            screen_margin=(
+                getattr(settings, "tracking_trail_screen_margin", 20)
+                if settings is not None
+                else 20
+            ),
+            outside_confirm_frames=(
+                getattr(
+                    settings,
+                    "tracking_trail_outside_confirm_frames",
+                    3
+                )
+                if settings is not None
+                else 3
+            ),
+            lost_retention_frames=(
+                getattr(
+                    settings,
+                    "tracking_trail_lost_retention_frames",
+                    60
+                )
+                if settings is not None
+                else 60
+            ),
+            class_change_confirm_frames=(
+                getattr(
+                    settings,
+                    "tracking_trail_class_change_confirm_frames",
+                    3
+                )
+                if settings is not None
+                else 3
+            ),
+            allow_class_change=(
+                getattr(
+                    settings,
+                    "tracking_trail_allow_class_change",
+                    False
+                )
+                if settings is not None
+                else False
             )
         )
 

@@ -30,9 +30,33 @@ class Settings:
         ).strip().lower()
 
         # RTSP
+        self.rtsp_enabled = os.getenv(
+            "RTSP_ENABLED", "true"
+        ).strip().lower() == "true"
         self.rtsp_url = os.getenv("RTSP_URL")
 
         self.reconnect_delay = 2
+
+        # MP4 input/output
+        self.mp4_enabled = os.getenv(
+            "MP4_ENABLED", "false"
+        ).strip().lower() == "true"
+        mp4_path = os.getenv("MP4_PATH")
+        self.mp4_path = (
+            project_root / mp4_path
+            if mp4_path and not Path(mp4_path).is_absolute()
+            else Path(mp4_path)
+            if mp4_path
+            else None
+        )
+        mp4_output_path = os.getenv("MP4_OUTPUT_PATH")
+        self.mp4_output_path = (
+            project_root / mp4_output_path
+            if mp4_output_path and not Path(mp4_output_path).is_absolute()
+            else Path(mp4_output_path)
+            if mp4_output_path
+            else None
+        )
 
         # Detection
         self.imgsz = int(os.getenv("IMGSZ", 640))
@@ -78,6 +102,46 @@ class Settings:
         self.tracking_trail_thickness = int(
             os.getenv("TRACKING_TRAIL_THICKNESS", "2")
         )
+        max_points = os.getenv("TRACKING_TRAIL_MAX_POINTS")
+        if max_points is None:
+            max_points = os.getenv("TRACKING_TRAIL_LENGTH", "200")
+        self.tracking_trail_max_points = int(max_points)
+        self.tracking_trail_min_point_distance = float(
+            os.getenv("TRACKING_TRAIL_MIN_POINT_DISTANCE", "5")
+        )
+        adaptive_sampling = os.getenv(
+            "TRACKING_TRAIL_ADAPTIVE_SAMPLING", "true"
+        ).strip().lower()
+        if adaptive_sampling not in {"true", "false"}:
+            raise ValueError(
+                "TRACKING_TRAIL_ADAPTIVE_SAMPLING must be True or False"
+            )
+        self.tracking_trail_adaptive_sampling = adaptive_sampling == "true"
+        self.tracking_trail_max_sampling_distance = float(
+            os.getenv("TRACKING_TRAIL_MAX_SAMPLING_DISTANCE", "15")
+        )
+        self.tracking_trail_screen_margin = int(
+            os.getenv("TRACKING_TRAIL_SCREEN_MARGIN", "20")
+        )
+        self.tracking_trail_outside_confirm_frames = int(
+            os.getenv("TRACKING_TRAIL_OUTSIDE_CONFIRM_FRAMES", "3")
+        )
+        self.tracking_trail_lost_retention_frames = int(
+            os.getenv("TRACKING_TRAIL_LOST_RETENTION_FRAMES", "60")
+        )
+        allow_class_change = os.getenv(
+            "TRACKING_TRAIL_ALLOW_CLASS_CHANGE", "false"
+        ).strip().lower()
+        if allow_class_change not in {"true", "false"}:
+            raise ValueError(
+                "TRACKING_TRAIL_ALLOW_CLASS_CHANGE must be True or False"
+            )
+        self.tracking_trail_allow_class_change = (
+            allow_class_change == "true"
+        )
+        self.tracking_trail_class_change_confirm_frames = int(
+            os.getenv("TRACKING_TRAIL_CLASS_CHANGE_CONFIRM_FRAMES", "3")
+        )
 
         # Frame rates
         self.display_fps = int(os.getenv("DISPLAY_FPS", 30))
@@ -97,9 +161,8 @@ class Settings:
             os.getenv("SCREEN_HEIGHT", 1080)
         )
 
-        self.window_name = (
-            f"YOLO26 - {self.backend.upper()} RTSP"
-        )
+        source_name = "MP4" if self.mp4_enabled else "RTSP"
+        self.window_name = f"YOLO26 - {self.backend.upper()} {source_name}"
 
         self.validate()
 
@@ -130,8 +193,18 @@ class Settings:
         if not self.model_path.exists():
             raise FileNotFoundError(self.model_path)
 
-        if not self.rtsp_url:
-            raise ValueError("RTSP_URL is not configured")
+        if self.mp4_enabled:
+            if not self.mp4_path:
+                raise ValueError("MP4_PATH is not configured")
+            if not self.mp4_path.is_file():
+                raise FileNotFoundError(self.mp4_path)
+        elif self.rtsp_enabled:
+            if not self.rtsp_url:
+                raise ValueError("RTSP_URL is not configured")
+        else:
+            raise ValueError(
+                "Enable either RTSP_ENABLED or MP4_ENABLED"
+            )
 
         if self.display_fps <= 0:
             raise ValueError("DISPLAY_FPS must be greater than 0")
@@ -165,4 +238,44 @@ class Settings:
         if self.tracking_trail_thickness <= 0:
             raise ValueError(
                 "TRACKING_TRAIL_THICKNESS must be greater than 0"
+            )
+
+        if self.tracking_trail_max_points <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_MAX_POINTS must be greater than 0"
+            )
+
+        if self.tracking_trail_min_point_distance <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_MIN_POINT_DISTANCE must be greater than 0"
+            )
+
+        if (
+            self.tracking_trail_max_sampling_distance
+            < self.tracking_trail_min_point_distance
+        ):
+            raise ValueError(
+                "TRACKING_TRAIL_MAX_SAMPLING_DISTANCE must be at least "
+                "TRACKING_TRAIL_MIN_POINT_DISTANCE"
+            )
+
+        if self.tracking_trail_screen_margin < 0:
+            raise ValueError(
+                "TRACKING_TRAIL_SCREEN_MARGIN cannot be negative"
+            )
+
+        if self.tracking_trail_outside_confirm_frames <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_OUTSIDE_CONFIRM_FRAMES must be greater than 0"
+            )
+
+        if self.tracking_trail_lost_retention_frames <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_LOST_RETENTION_FRAMES must be greater than 0"
+            )
+
+        if self.tracking_trail_class_change_confirm_frames <= 0:
+            raise ValueError(
+                "TRACKING_TRAIL_CLASS_CHANGE_CONFIRM_FRAMES must be greater "
+                "than 0"
             )

@@ -8,7 +8,7 @@ tracker_type: botsort # (str) Tracker backend: botsort
 track_high_thresh: 0.1 # (float) First-stage match threshold; raise for cleaner tracks, lower to keep more
 track_low_thresh: 0.05 # (float) Second-stage threshold for low-score matches; balances recovery vs drift
 new_track_thresh: 0.1 # (float) Start a new track if no match ≥ this; higher reduces false tracks
-track_buffer: 600 # (int) Frames to keep lost tracks alive; higher handles occlusion, increases ID switches risk
+track_buffer: 60 # (int) Frames to keep lost tracks alive; higher handles occlusion, increases ID switches risk
 match_thresh: 0.85 # (float) Association similarity threshold (IoU/cost); tune with detector quality
 fuse_score: False # (bool) Fuse detection score with motion/IoU for matching; stabilizes weak detections
 
@@ -22,6 +22,16 @@ gmc_method: sparseOptFlow # (str) Global motion compensation: sparseOptFlow|orb|
 # model: auto # (str) ReID model name/path; "auto" uses detector features if available
 
 with_reid: False
-proximity_thresh: 0.01
+proximity_thresh: 0.1
 appearance_thresh: 0.75
 model: auto
+
+# Distance fallback runs only after the first-stage IoU association.
+distance_association_enabled: True
+distance_max_normalized: 3.0 # Max distance relative to the detection-box diagonal
+distance_max_displacement_px: 250.0 # Hard upper bound in frame pixels
+distance_gate_growth_per_missed_frame: 0.25 # Increase per missed tracker update
+distance_max_gate_growth: 2.0 # Cap the missed-frame gate multiplier
+distance_max_velocity_error: null # Optional px/update velocity-error gate
+distance_min_direction_cosine: null # Optional direction cosine threshold [-1, 1]
+distance_association_debug: False # Log fallback associations to stdout

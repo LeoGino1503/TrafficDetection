@@ -4,13 +4,273 @@ import cv2
 import numpy as np
 import torch
 from ultralytics.engine.results import Boxes
+from ultralytics.trackers.basetrack import TrackState
 from ultralytics.trackers.bot_sort import BOTSORT
 from ultralytics.trackers.track import TRACKER_MAP
+from ultralytics.trackers.utils import matching
 from ultralytics.utils import IterableSimpleNamespace, YAML
 from ultralytics.utils.checks import check_yaml
 
 
-class _PerObjectPyrLKBoTSORT(BOTSORT):
+class _DistanceAssociationBoTSORT(BOTSORT):
+
+    def __init__(self, args):
+        super().__init__(args)
+        self.distance_association_enabled = bool(
+            getattr(args, "distance_association_enabled", False)
+        )
+        self.distance_max_normalized = float(
+            getattr(args, "distance_max_normalized", 3.0)
+        )
+        self.distance_max_displacement_px = float(
+            getattr(args, "distance_max_displacement_px", 250.0)
+        )
+        self.distance_gate_growth_per_missed_frame = float(
+            getattr(args, "distance_gate_growth_per_missed_frame", 0.25)
+        )
+        self.distance_max_gate_growth = float(
+            getattr(args, "distance_max_gate_growth", 2.0)
+        )
+        self.distance_max_velocity_error = getattr(
+            args, "distance_max_velocity_error", None
+        )
+        if self.distance_max_velocity_error is not None:
+            self.distance_max_velocity_error = float(
+                self.distance_max_velocity_error
+            )
+        self.distance_min_direction_cosine = getattr(
+            args, "distance_min_direction_cosine", None
+        )
+        if self.distance_min_direction_cosine is not None:
+            self.distance_min_direction_cosine = float(
+                self.distance_min_direction_cosine
+            )
+        self.distance_association_debug = bool(
+            getattr(args, "distance_association_debug", False)
+        )
+        self._last_observed_centers = {}
+
+        if self.distance_max_normalized <= 0:
+            raise ValueError("distance_max_normalized must be greater than zero")
+        if self.distance_max_displacement_px <= 0:
+            raise ValueError(
+                "distance_max_displacement_px must be greater than zero"
+            )
+        if self.distance_gate_growth_per_missed_frame < 0:
+            raise ValueError(
+                "distance_gate_growth_per_missed_frame cannot be negative"
+            )
+        if self.distance_max_gate_growth < 1:
+            raise ValueError("distance_max_gate_growth must be at least one")
+        if (
+            self.distance_max_velocity_error is not None
+            and self.distance_max_velocity_error < 0
+        ):
+            raise ValueError(
+                "distance_max_velocity_error cannot be negative"
+            )
+        if (
+            self.distance_min_direction_cosine is not None
+            and not -1 <= self.distance_min_direction_cosine <= 1
+        ):
+            raise ValueError(
+                "distance_min_direction_cosine must be between -1 and 1"
+            )
+
+    def _post_first_association(
+        self,
+        strack_pool,
+        detections,
+        u_track,
+        u_detection,
+        activated,
+        refind,
+    ):
+        if (
+            not self.distance_association_enabled
+            or len(u_track) == 0
+            or len(u_detection) == 0
+        ):
+            return u_track, u_detection
+
+        unmatched_track_indices = list(u_track)
+        unmatched_detection_indices = list(u_detection)
+        unmatched_tracks = [
+            strack_pool[index] for index in unmatched_track_indices
+        ]
+        unmatched_detections = [
+            detections[index] for index in unmatched_detection_indices
+        ]
+        costs, _, normalized_distances = self._distance_costs(
+            unmatched_tracks,
+            unmatched_detections,
+        )
+        matches, remaining_tracks, remaining_detections = (
+            matching.linear_assignment(costs, thresh=1.0)
+        )
+
+        if self.distance_association_debug:
+            for track_index, detection_index in matches:
+                track = unmatched_tracks[int(track_index)]
+                detection = unmatched_detections[int(detection_index)]
+                iou = 1.0 - matching.iou_distance(
+                    [track], [detection]
+                )[0, 0]
+                print(
+                    f"[TRACKING] track_id={track.track_id} "
+                    f"detection_index={detection.idx} "
+                    f"iou={iou:.3f} normalized_distance="
+                    f"{normalized_distances[track_index, detection_index]:.3f} "
+                    f"method=distance recovered="
+                    f"{track.state == TrackState.Lost}"
+                )
+
+        self._apply_matches(
+            matches,
+            unmatched_tracks,
+            unmatched_detections,
+            activated,
+            refind,
+        )
+        return (
+            [
+                unmatched_track_indices[int(index)]
+                for index in remaining_tracks
+            ],
+            [
+                unmatched_detection_indices[int(index)]
+                for index in remaining_detections
+            ],
+        )
+
+    def _distance_costs(self, tracks, detections):
+        epsilon = np.finfo(np.float32).eps
+        predicted_centers = np.asarray(
+            [
+                track.mean[:2]
+                if track.mean is not None
+                else (np.nan, np.nan)
+                for track in tracks
+            ],
+            dtype=np.float32,
+        )
+        detection_boxes = np.asarray(
+            [detection.xywh for detection in detections],
+            dtype=np.float32,
+        )
+        detection_centers = detection_boxes[:, :2]
+        box_scales = np.maximum(
+            np.hypot(detection_boxes[:, 2], detection_boxes[:, 3]),
+            epsilon,
+        )
+        distances = np.linalg.norm(
+            predicted_centers[:, None, :] - detection_centers[None, :, :],
+            axis=2,
+        )
+        normalized_distances = distances / box_scales[None, :]
+
+        missed_frames = np.asarray(
+            [
+                max(0, self.frame_id - track.frame_id - 1)
+                for track in tracks
+            ],
+            dtype=np.float32,
+        )
+        gate_growth = np.minimum(
+            1.0
+            + missed_frames * self.distance_gate_growth_per_missed_frame,
+            self.distance_max_gate_growth,
+        )
+        gates = np.minimum(
+            self.distance_max_normalized
+            * gate_growth[:, None]
+            * box_scales[None, :],
+            self.distance_max_displacement_px,
+        )
+
+        track_classes = np.asarray(
+            [int(track.cls) for track in tracks],
+            dtype=np.int64,
+        )
+        detection_classes = np.asarray(
+            [int(detection.cls) for detection in detections],
+            dtype=np.int64,
+        )
+        valid = (
+            (distances <= gates)
+            & (track_classes[:, None] == detection_classes[None, :])
+            & np.isfinite(distances)
+        )
+
+        if (
+            self.distance_max_velocity_error is not None
+            or self.distance_min_direction_cosine is not None
+        ):
+            for track_index, track in enumerate(tracks):
+                last_center = self._last_observed_centers.get(track.track_id)
+                if last_center is None or track.mean is None:
+                    continue
+
+                elapsed_frames = max(1, self.frame_id - track.frame_id)
+                observed_motion = detection_centers - last_center
+                observed_velocity = observed_motion / elapsed_frames
+                predicted_velocity = track.mean[4:6]
+
+                if self.distance_max_velocity_error is not None:
+                    velocity_errors = np.linalg.norm(
+                        observed_velocity - predicted_velocity[None, :],
+                        axis=1,
+                    )
+                    valid[track_index] &= (
+                        velocity_errors <= self.distance_max_velocity_error
+                    )
+
+                if self.distance_min_direction_cosine is not None:
+                    motion_lengths = np.linalg.norm(
+                        observed_motion,
+                        axis=1,
+                    )
+                    velocity_length = np.linalg.norm(predicted_velocity)
+                    if velocity_length > epsilon:
+                        moving = motion_lengths > epsilon
+                        cosines = np.zeros_like(motion_lengths)
+                        cosines[moving] = (
+                            observed_motion[moving] @ predicted_velocity
+                        ) / (motion_lengths[moving] * velocity_length)
+                        direction_matches = (
+                            ~moving
+                            | (
+                                cosines
+                                >= self.distance_min_direction_cosine
+                            )
+                        )
+                        valid[track_index] &= direction_matches
+
+        costs = np.full(distances.shape, 2.0, dtype=np.float32)
+        # Keep feasible costs low so LAP favors matching more valid pairs.
+        assignment_scale = 1.0 / (max(distances.shape) + 1)
+        costs[valid] = (
+            distances[valid] / gates[valid] * assignment_scale
+        )
+        return costs, distances, normalized_distances
+
+    def remember_frame(self):
+        live_tracks = self.tracked_stracks + self.lost_stracks
+        live_ids = {track.track_id for track in live_tracks}
+        self._last_observed_centers = {
+            track_id: center
+            for track_id, center in self._last_observed_centers.items()
+            if track_id in live_ids
+        }
+
+        for track in self.tracked_stracks:
+            if track.frame_id == self.frame_id and track.mean is not None:
+                self._last_observed_centers[track.track_id] = (
+                    track.mean[:2].copy()
+                )
+
+
+class _PerObjectPyrLKBoTSORT(_DistanceAssociationBoTSORT):
 
     def __init__(self, args):
         super().__init__(args)
@@ -140,6 +400,7 @@ class _PerObjectPyrLKBoTSORT(BOTSORT):
             self._points_by_track[track_id] = tracked_points
 
     def remember_frame(self):
+        super().remember_frame()
         if self._current_gray is None:
             return
 
@@ -222,6 +483,13 @@ class ObjectTracker:
                 )
             config.gmc_method = "none"
             tracker_class = _PerObjectPyrLKBoTSORT
+        elif getattr(config, "distance_association_enabled", False):
+            if config.tracker_type != "botsort":
+                raise ValueError(
+                    "Distance association is currently supported only "
+                    "with BoT-SORT"
+                )
+            tracker_class = _DistanceAssociationBoTSORT
 
         self.pyrlk_enabled = pyrlk_enabled
         self.tracker = tracker_class(args=config)
@@ -236,7 +504,7 @@ class ObjectTracker:
 
         tracker_input = boxes.cpu().numpy()
         tracks = self.tracker.update(tracker_input, frame)
-        if getattr(self, "pyrlk_enabled", False):
+        if hasattr(self.tracker, "remember_frame"):
             self.tracker.remember_frame()
 
         if hasattr(self.tracker, "tracked_stracks"):

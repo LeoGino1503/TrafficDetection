@@ -3,6 +3,7 @@ import time
 
 from src.core.shared_data import SharedData
 from src.capture.rtsp_reader import RTSPReader
+from src.capture.mp4_reader import MP4Reader
 from src.inference.inference_factory import InferenceFactory
 
 from src.monitor import SystemMonitor
@@ -23,10 +24,16 @@ class PipelineManager:
 
         self.model = InferenceFactory.create(settings)
 
-        self.camera = RTSPReader(
-            settings,
-            self.shared
-        )
+        if settings.mp4_enabled:
+            self.camera = MP4Reader(
+                settings,
+                self.shared
+            )
+        else:
+            self.camera = RTSPReader(
+                settings,
+                self.shared
+            )
 
         self.inference_worker = InferenceWorker(
             self.shared,

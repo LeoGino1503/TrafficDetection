@@ -1,7 +1,9 @@
 import colorsys
-from collections import deque
+from itertools import islice
 
 import cv2
+
+from src.visualization.trail_manager import TrailManager
 
 
 class Drawer:
@@ -10,12 +12,36 @@ class Drawer:
         self,
         trail_enabled=True,
         trail_length=30,
-        trail_thickness=2
+        trail_thickness=2,
+        max_points_per_track=None,
+        min_point_distance=5,
+        adaptive_sampling=True,
+        max_sampling_distance=15,
+        screen_margin=20,
+        outside_confirm_frames=3,
+        lost_retention_frames=60,
+        class_change_confirm_frames=3,
+        allow_class_change=False
     ):
         self.trail_enabled = trail_enabled
         self.trail_length = max(1, int(trail_length))
         self.trail_thickness = max(1, int(trail_thickness))
-        self.trails = {}
+        self.trail_manager = TrailManager(
+            max_points_per_track=(
+                self.trail_length
+                if max_points_per_track is None
+                else max_points_per_track
+            ),
+            min_point_distance=min_point_distance,
+            adaptive_sampling=adaptive_sampling,
+            max_sampling_distance=max_sampling_distance,
+            screen_margin=screen_margin,
+            outside_confirm_frames=outside_confirm_frames,
+            lost_retention_frames=lost_retention_frames,
+            class_change_confirm_frames=class_change_confirm_frames,
+            allow_class_change=allow_class_change
+        )
+        self.trails = self.trail_manager.trails
         self.frame_count = 0
 
     @staticmethod
@@ -33,6 +59,11 @@ class Drawer:
     def draw(self, frame, detections):
 
         self.frame_count += 1
+        frame_height, frame_width = frame.shape[:2]
+        current_classes = {}
+
+        if self.trail_enabled:
+            self.trail_manager.prune(self.frame_count)
 
         for detection in detections:
 
@@ -61,23 +92,18 @@ class Drawer:
 
             color = self.class_color(class_id)
 
-            if self.trail_enabled and track_id is not None:
+            if track_id is not None:
                 track_id = int(track_id)
-
-                if track_id not in self.trails:
-                    self.trails[track_id] = {
-                        "points": deque(maxlen=self.trail_length),
-                        "last_seen": self.frame_count,
-                        "class_id": class_id
-                    }
-
-                trail = self.trails[track_id]
-                trail["last_seen"] = self.frame_count
-                trail["class_id"] = class_id
-                trail["points"].append((
-                    (x1 + x2) // 2,
-                    (y1 + y2) // 2
-                ))
+                if self.trail_enabled:
+                    current_classes[track_id] = class_id
+                    self.trail_manager.update(
+                        track_id,
+                        (x1, y1, x2, y2),
+                        class_id,
+                        frame_width,
+                        frame_height,
+                        self.frame_count
+                    )
 
             label = (
                 f"ID {track_id} | Class {class_id}: {confidence:.2f}"
@@ -139,44 +165,48 @@ class Drawer:
             )
 
         if self.trail_enabled:
-            self._draw_trails(frame)
-            self._cleanup_trails()
+            self._draw_trails(frame, current_classes)
 
         return frame
 
-    def _draw_trails(self, frame):
+    def _draw_trails(self, frame, current_classes):
 
+        frame_height, frame_width = frame.shape[:2]
         for trail in self.trails.values():
-            points = list(trail["points"])
+            current_class = current_classes.get(trail["track_id"])
+            if current_class is not None and current_class != trail["class_id"]:
+                continue
+
+            points = trail["points"]
 
             if len(points) < 2:
                 continue
 
             color = self.class_color(trail["class_id"])
+            point_count = len(points)
 
-            for index in range(1, len(points)):
-                alpha = 0.25 + 0.75 * index / (len(points) - 1)
+            for index, (start, end) in enumerate(
+                zip(points, islice(points, 1, None)),
+                start=1
+            ):
+                alpha = 0.25 + 0.75 * index / (point_count - 1)
                 faded_color = tuple(
                     int(channel * alpha)
                     for channel in color
                 )
+                visible, start, end = cv2.clipLine(
+                    (0, 0, frame_width, frame_height),
+                    start,
+                    end
+                )
+                if not visible:
+                    continue
 
                 cv2.line(
                     frame,
-                    points[index - 1],
-                    points[index],
+                    start,
+                    end,
                     faded_color,
                     self.trail_thickness,
                     cv2.LINE_AA
                 )
-
-    def _cleanup_trails(self):
-
-        expired_track_ids = [
-            track_id
-            for track_id, trail in self.trails.items()
-            if self.frame_count - trail["last_seen"] > self.trail_length
-        ]
-
-        for track_id in expired_track_ids:
-            del self.trails[track_id]

@@ -72,6 +72,7 @@ def test_pyrlk_preserves_track_id_across_zero_iou():
         PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml",
         pyrlk_enabled=True
     )
+    tracker.tracker.distance_association_enabled = False
     rng = np.random.default_rng(42)
     texture = cv2.resize(
         rng.integers(30, 255, (12, 12, 3), dtype=np.uint8),
@@ -95,6 +96,204 @@ def test_pyrlk_preserves_track_id_across_zero_iou():
     second = tracker.update(second_boxes, second_frame)
 
     assert first[0][6] == second[0][6]
+
+
+def test_distance_fallback_keeps_id_when_boxes_do_not_overlap():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((120, 180, 3), dtype=np.uint8)
+    first_boxes = Boxes(
+        torch.tensor([[10, 40, 30, 60, 0.99, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+    next_boxes = Boxes(
+        torch.tensor([[90, 40, 110, 60, 0.99, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+
+    first = tracker.update(first_boxes, frame)
+    second = tracker.update(next_boxes, frame)
+
+    assert first[0][6] == second[0][6]
+
+
+def test_distance_fallback_recovers_after_missed_frames():
+    frame = np.zeros((120, 180, 3), dtype=np.uint8)
+    first_boxes = Boxes(
+        torch.tensor([[10, 40, 30, 60, 0.99, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+    recovered_boxes = Boxes(
+        torch.tensor([[100, 40, 120, 60, 0.99, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+
+    for missed_frames in (1, 2):
+        tracker = ObjectTracker(
+            PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+        )
+        first = tracker.update(first_boxes, frame)
+        empty_boxes = Boxes(
+            torch.empty((0, 6), dtype=torch.float32),
+            frame.shape[:2],
+        )
+        for _ in range(missed_frames):
+            tracker.update(empty_boxes, frame)
+
+        recovered = tracker.update(recovered_boxes, frame)
+
+        assert recovered[0][6] == first[0][6]
+
+
+def test_distance_fallback_keeps_oppositely_moving_vehicle_ids():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 240, 3), dtype=np.uint8)
+    boxes_by_frame = (
+        [[10, 30, 30, 50, 0.95, 2], [170, 30, 190, 50, 0.95, 2]],
+        [[35, 30, 55, 50, 0.95, 2], [145, 30, 165, 50, 0.95, 2]],
+        [[60, 30, 80, 50, 0.95, 2], [120, 30, 140, 50, 0.95, 2]],
+    )
+    results = []
+    for rows in boxes_by_frame:
+        boxes = Boxes(
+            torch.tensor(rows, dtype=torch.float32),
+            frame.shape[:2],
+        )
+        results.append(tracker.update(boxes, frame))
+
+    first_ids = [
+        result[6]
+        for result in sorted(results[0], key=lambda result: result[0])
+    ]
+    final_ids = [
+        result[6]
+        for result in sorted(results[-1], key=lambda result: result[0])
+    ]
+
+    assert final_ids == first_ids
+
+
+def test_distance_assignment_is_one_to_one_for_multiple_vehicles():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    first_boxes = Boxes(
+        torch.tensor([
+            [10, 20, 30, 40, 0.95, 2],
+            [50, 20, 70, 40, 0.95, 2],
+        ], dtype=torch.float32),
+        frame.shape[:2],
+    )
+    next_boxes = Boxes(
+        torch.tensor([
+            [90, 20, 110, 40, 0.95, 2],
+            [130, 20, 150, 40, 0.95, 2],
+        ], dtype=torch.float32),
+        frame.shape[:2],
+    )
+
+    first = tracker.update(first_boxes, frame)
+    second = tracker.update(next_boxes, frame)
+    first_ids = [
+        result[6]
+        for result in sorted(first, key=lambda result: result[0])
+    ]
+    second_ids = [
+        result[6]
+        for result in sorted(second, key=lambda result: result[0])
+    ]
+
+    assert second_ids == first_ids
+    assert len(set(second_ids)) == 2
+
+
+def test_stationary_vehicle_keeps_id():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    boxes = Boxes(
+        torch.tensor([[30, 30, 50, 50, 0.95, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+
+    first = tracker.update(boxes, frame)
+    second = tracker.update(boxes, frame)
+    third = tracker.update(boxes, frame)
+
+    assert first[0][6] == second[0][6] == third[0][6]
+
+
+def test_distance_fallback_accepts_direction_change():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 120, 3), dtype=np.uint8)
+    results = []
+    for x1 in (10, 60, 20):
+        boxes = Boxes(
+            torch.tensor(
+                [[x1, 30, x1 + 20, 50, 0.95, 2]],
+                dtype=torch.float32,
+            ),
+            frame.shape[:2],
+        )
+        results.append(tracker.update(boxes, frame))
+
+    assert results[0][0][6] == results[1][0][6] == results[2][0][6]
+
+
+def test_distance_fallback_does_not_match_different_classes():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 180, 3), dtype=np.uint8)
+    first_boxes = Boxes(
+        torch.tensor([[10, 30, 30, 50, 0.95, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+    next_boxes = Boxes(
+        torch.tensor([[90, 30, 110, 50, 0.95, 3]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+
+    first = tracker.update(first_boxes, frame)
+    second = tracker.update(next_boxes, frame)
+
+    assert len(second[0]) == 6
+    tracked_ids = [
+        detection[6]
+        for detection in second
+        if len(detection) == 7
+    ]
+    assert first[0][6] not in tracked_ids
+
+
+def test_distance_fallback_does_not_predict_twice():
+    tracker = ObjectTracker(
+        PROJECT_ROOT / "data" / "tracking" / "customtrack.yaml"
+    )
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    boxes = Boxes(
+        torch.tensor([[10, 30, 30, 50, 0.95, 2]], dtype=torch.float32),
+        frame.shape[:2],
+    )
+    predict = tracker.tracker.multi_predict
+    predict_calls = 0
+
+    def count_predictions(tracks):
+        nonlocal predict_calls
+        predict_calls += 1
+        return predict(tracks)
+
+    tracker.tracker.multi_predict = count_predictions
+    tracker.update(boxes, frame)
+
+    assert predict_calls == 1
 
 
 def test_tensorrt_backend_runs_predict_then_tracker():
