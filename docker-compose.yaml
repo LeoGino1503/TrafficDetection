@@ -1,15 +1,23 @@
 services:
   deepstream:
-    build:
-      context: ./deploy/deepstream
+    image: nvcr.io/nvidia/deepstream:6.4-gc-triton-devel
+    container_name: traffic-deepstream
+
+    network_mode: host
+
+    env_file:
+      - .env
 
     environment:
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video,graphics
-      DEEPSTREAM_SOURCE: ${DEEPSTREAM_SOURCE:-mp4}
-      DEEPSTREAM_INPUT: ${DEEPSTREAM_INPUT:-/videos/rtsp_20261127_133309.mp4}
-      DEEPSTREAM_OUTPUT: ${DEEPSTREAM_OUTPUT-/videos/rtsp_20261127_133309_yolo26.mp4}
-      RTSP_URL: ${RTSP_URL:-}
-      RTSP_TRANSPORT: ${RTSP_TRANSPORT:-tcp}
+      DISPLAY: ${DISPLAY}
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video,graphics,display"
+      QT_X11_NO_MITSHM: "1"
+      CUDA_VER: "12.2"
+
+      # Disable GIO libproxy resolver
+      GIO_USE_PROXY_RESOLVER: "0"
+      NO_PROXY: "*"
+      no_proxy: "*"
 
     deploy:
       resources:
@@ -19,9 +27,143 @@ services:
               count: 1
               capabilities: [gpu]
 
-    stop_signal: SIGINT
-    stop_grace_period: 30s
     volumes:
-      - ./data/video:/videos
-      - ./engines:/engines
-      - ./models:/models:ro
+      - ./models:/app/models
+      - ./configs:/app/configs
+      - ./src:/app/src
+      - ./benchmarks:/app/benchmarks
+      - ./libs:/app/libs
+      - ./third_party:/app/third_party
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+
+    working_dir: /app
+
+    stdin_open: true
+    tty: true
+
+    entrypoint: ["/bin/bash", "-ec"]
+
+    command:
+      - |
+        REPO=/app/third_party/DeepStream-Yolo
+        LIB=/app/libs/libnvdsinfer_custom_impl_Yolo.so
+
+        ONNX=/app/models/yolo26n.onnx
+        ENGINE=/app/models/yolo26n_b1_gpu0_fp32.engine
+        TRTEXEC=/usr/src/tensorrt/bin/trtexec
+
+        # ========================================
+        # 1. Check environment
+        # ========================================
+
+        echo "[CHECK] GPU"
+        nvidia-smi
+
+        echo "[CHECK] CUDA Toolkit"
+        nvcc --version
+
+        echo "[CHECK] CUDA Headers"
+        test -f /usr/local/cuda-12.2/include/cuda_runtime_api.h
+
+        echo "[CHECK] Build Tools"
+        command -v git
+        command -v make
+        command -v g++
+
+        echo "[CHECK] TensorRT"
+        test -x "$$TRTEXEC"
+
+        mkdir -p /app/libs /app/models
+
+        # ========================================
+        # 2. Clone DeepStream-Yolo
+        # ========================================
+
+        if [ ! -d "$$REPO/.git" ]; then
+            echo "[SETUP] Cloning DeepStream-Yolo..."
+
+            git clone --depth 1 \
+                https://github.com/marcoslucianops/DeepStream-Yolo.git \
+                "$$REPO"
+        else
+            echo "[SETUP] Repository already exists."
+        fi
+
+        # ========================================
+        # 3. Build YOLO Custom Parser
+        # ========================================
+
+        if [ ! -f "$$LIB" ]; then
+            echo "[BUILD] Compiling YOLO parser..."
+
+            cd "$$REPO"
+
+            make -C nvdsinfer_custom_impl_Yolo clean
+            make -C nvdsinfer_custom_impl_Yolo -j2
+
+            cp nvdsinfer_custom_impl_Yolo/libnvdsinfer_custom_impl_Yolo.so \
+                "$$LIB"
+        else
+            echo "[BUILD] YOLO parser already exists."
+        fi
+
+        # ========================================
+        # 4. Prepare labels
+        # ========================================
+
+        if [ ! -f /app/models/labels.txt ]; then
+            cp "$$REPO/labels.txt" /app/models/labels.txt
+        fi
+
+        echo "[CHECK] Parser dependencies"
+        ldd "$$LIB"
+
+        # ========================================
+        # 5. Check ONNX model
+        # ========================================
+
+        if [ ! -s "$$ONNX" ]; then
+            echo "[ERROR] ONNX model not found or empty: $$ONNX"
+            exit 1
+        fi
+
+        # ========================================
+        # 6. Build TensorRT Engine
+        # ========================================
+
+        if [ ! -s "$$ENGINE" ] || [ "$$ONNX" -nt "$$ENGINE" ]; then
+            echo "[BUILD] Building TensorRT FP32 Engine..."
+
+            "$$TRTEXEC" \
+                --onnx="$$ONNX" \
+                --saveEngine="$$ENGINE.tmp" \
+                --skipInference
+
+            mv "$$ENGINE.tmp" "$$ENGINE"
+
+            echo "[BUILD] TensorRT Engine built successfully."
+        else
+            echo "[BUILD] TensorRT Engine already exists."
+        fi
+
+        # ========================================
+        # 7. Verify artifacts
+        # ========================================
+
+        echo "[CHECK] Model artifacts"
+        ls -lh "$$ONNX" "$$ENGINE" "$$LIB"
+
+        echo "[READY] DeepStream environment is ready."
+
+        cd /app
+
+        if ! python3 -c "import pyds" >/dev/null 2>&1; then
+            echo "[SETUP] Installing NVIDIA PyDS 1.1.10"
+
+            python3 -m pip install --no-cache-dir \
+            https://github.com/NVIDIA-AI-IOT/deepstream_python_apps/releases/download/v1.1.10/pyds-1.1.10-py3-none-linux_x86_64.whl
+        fi
+
+        python3 -c "import pyds; print('[CHECK] NVIDIA PyDS OK')"
+        
+        exec sleep infinity

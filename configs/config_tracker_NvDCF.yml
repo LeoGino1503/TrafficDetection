@@ -1,0 +1,37 @@
+BaseConfig:
+  minDetectorConfidence: 0.1
+  minTrackerConfidence: 0.1
+  minIouDiff4NewTarget: 0.5
+  maxTargetsPerStream: 150
+  enableBboxUnClipping: 1
+  enableFilter: 1
+  useUniqueID: 1
+
+TargetManagement:
+  enableBboxUnClipping: 1
+  preserveStreamUpdateOrder: 1
+  maxTargetsPerStream: 150
+  maxShadowTrackingAge: 30
+  probationAge: 3
+  earlyTerminationAge: 1
+
+TrajectoryManagement:
+  useUniqueID: 1
+  enableTrajectoryManagement: 1
+
+DataAssociator:
+  dataAssociatorType: 0
+  associationMatcherType: 0
+  checkClassMatch: 1
+  minMatchingScore4Overall: 0.0
+
+  visualTracker:
+    visualTrackerType: 1
+
+  matchingScoreWeight4VisualSimilarity: 0.5
+  matchingScoreWeight4SizeSimilarity: 0.0
+  matchingScoreWeight4Iou: 0.5
+
+  minMatchingScore4VisualSimilarity: 0.5
+  minMatchingScore4SizeSimilarity: 0.0
+  minMatchingScore4Iou: 0.0
