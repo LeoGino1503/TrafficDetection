@@ -17,6 +17,13 @@ from src.deepstream.visualization.opencv_display import (
     OpenCVDisplay
 )
 
+from src.deepstream.monitoring.resource_monitor import (
+    ResourceMonitor
+)
+
+from src.deepstream.monitoring.metrics_store import (
+    MetricsStore
+)
 
 class PipelineWorker:
 
@@ -31,6 +38,8 @@ class PipelineWorker:
         self.results = queue.Queue()
 
         self.stop_event = threading.Event()
+
+        self.metrics_store = None
 
         self.thread = threading.Thread(
             target=self.run,
@@ -58,6 +67,8 @@ class PipelineWorker:
         )
 
         self.app.display = self.display
+
+        self.app.metrics_store = self.metrics_store
 
         self.app.build()
 
@@ -419,12 +430,31 @@ def main():
 
     display = OpenCVDisplay(manager)
 
+    metrics_store = MetricsStore(
+        fps_window=5.0
+    )
+
+    resource_monitor = ResourceMonitor(
+        gpu_id=0,
+        sample_interval=1.0,
+        history_seconds=1800
+    )
+
+    display.initialize_monitoring(
+        metrics_store=metrics_store,
+        resource_monitor=resource_monitor
+    )
+
     worker = PipelineWorker(
         manager,
         display
     )
 
     display.is_applying = True
+
+    worker.metrics_store = metrics_store
+
+    resource_monitor.start()
 
     worker.start()
 
@@ -470,9 +500,15 @@ def main():
 
     finally:
 
-        worker.shutdown()
+        try:
 
-        display.close()
+            worker.shutdown()
+
+        finally:
+
+            resource_monitor.stop()
+
+            display.close()
 
 
 if __name__ == "__main__":

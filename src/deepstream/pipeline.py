@@ -72,6 +72,8 @@ class DeepStreamPipeline:
 
         self.inference_probe = None
 
+        self.metrics_store = None
+
         if not self.rtsp_url:
             raise RuntimeError(
                 "RTSP_URL is not configured"
@@ -545,10 +547,16 @@ class DeepStreamPipeline:
             # ========================================
 
             self.inference_probe = InferenceProbe(
+
                 sequential_inference=self.sequential_inference,
+
                 metadata_adapter=self.metadata_adapter,
+
                 log_interval=5.0,
-                metrics_window=10.0
+
+                metrics_window=10.0,
+
+                metrics_store=self.metrics_store
             )
 
         except Exception:

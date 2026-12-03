@@ -270,38 +270,78 @@ class SequentialROIInference:
 
         start_time = time.perf_counter()
 
-        frame_height, frame_width = (
-            frame.shape[:2]
-        )
+        frame_height, frame_width = frame.shape[:2]
 
-        # 1. Bounding rectangle
+        # ========================================
+        # 1. Bounding Rectangle
+        # ========================================
+
+        rectangle_start = time.perf_counter()
+
         rectangle = self.polygon_to_rectangle(
             roi["points"],
             frame_width,
             frame_height
         )
 
+        rectangle_ms = (
+            time.perf_counter() - rectangle_start
+        ) * 1000
+
+        # ========================================
         # 2. Crop
+        # ========================================
+
+        crop_start = time.perf_counter()
+
         crop = self.crop_roi(
             frame,
             rectangle
         )
 
+        crop_ms = (
+            time.perf_counter() - crop_start
+        ) * 1000
+
+        # ========================================
         # 3. Letterbox
+        # ========================================
+
+        letterbox_start = time.perf_counter()
+
         image, transform = self.letterbox(
             crop
         )
 
+        letterbox_ms = (
+            time.perf_counter() - letterbox_start
+        ) * 1000
+
+        # ========================================
         # 4. Prepare Tensor
+        # ========================================
+
+        tensor_start = time.perf_counter()
+
         tensor = self.prepare_tensor(
             image
         )
 
-        preprocess_ms = (
-            time.perf_counter() - start_time
+        tensor_ms = (
+            time.perf_counter() - tensor_start
         ) * 1000
 
-        # 5. TensorRT inference
+        # Total preprocessing
+        # Excludes bounding rectangle and crop
+
+        preprocess_ms = (
+            letterbox_ms + tensor_ms
+        )
+
+        # ========================================
+        # 5. TensorRT Inference
+        # ========================================
+
         infer_start = time.perf_counter()
 
         with self.inference_lock:
@@ -312,11 +352,18 @@ class SequentialROIInference:
                 )
             )
 
+            backend_metrics = (
+                self.inference_backend.get_metrics()
+            )
+
         inference_ms = (
             time.perf_counter() - infer_start
         ) * 1000
 
+        # ========================================
         # 6. Postprocessing
+        # ========================================
+
         postprocess_start = time.perf_counter()
 
         detections = []
@@ -361,17 +408,64 @@ class SequentialROIInference:
             - postprocess_start
         ) * 1000
 
+        # ========================================
+        # 7. Total ROI Latency
+        # ========================================
+
         total_ms = (
             time.perf_counter() - start_time
         ) * 1000
 
+        # ========================================
+        # 8. Collect Metrics
+        # ========================================
+
         metrics = {
+
             "roi_id": roi["id"],
+
+            # ROI preprocessing
+            "rectangle_ms": rectangle_ms,
+
+            "crop_ms": crop_ms,
+
+            "letterbox_ms": letterbox_ms,
+
+            "tensor_ms": tensor_ms,
+
             "preprocess_ms": preprocess_ms,
+
+            # TensorRT backend
+            "h2d_ms": backend_metrics.get(
+                "h2d_ms"
+            ),
+
+            "gpu_inference_ms": backend_metrics.get(
+                "inference_ms"
+            ),
+
+            "d2h_ms": backend_metrics.get(
+                "d2h_ms"
+            ),
+
+            "backend_total_ms": backend_metrics.get(
+                "total_ms"
+            ),
+
             "inference_ms": inference_ms,
+
+            # Postprocessing
             "postprocess_ms": postprocess_ms,
+
+            # Total ROI performance
             "total_ms": total_ms,
-            "detection_count": len(detections)
+
+            "detection_count": len(detections),
+
+            # ROI resolution
+            "crop_width": crop.shape[1],
+
+            "crop_height": crop.shape[0]
         }
 
         return detections, metrics
@@ -557,9 +651,19 @@ class SequentialROIInference:
         # 4. CROSS-ROI NMS
         # ========================================
 
+        # ========================================
+        # Cross-ROI NMS
+        # ========================================
+
+        nms_start = time.perf_counter()
+
         detections = self.merge_detections(
             all_detections
         )
+
+        nms_ms = (
+            time.perf_counter() - nms_start
+        ) * 1000
 
         # ========================================
         # 5. CALCULATE LATENCY
@@ -587,6 +691,8 @@ class SequentialROIInference:
             "detections": detections,
 
             "roi_metrics": roi_metrics,
+            
+            "nms_ms": nms_ms,
 
             "total_latency_ms": total_ms
         }

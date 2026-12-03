@@ -3,6 +3,9 @@ import numpy as np
 
 from threading import Lock
 
+from src.deepstream.visualization.metrics_overlay import (
+    MetricsOverlay
+)
 
 class OpenCVDisplay:
 
@@ -36,6 +39,16 @@ class OpenCVDisplay:
 
         self.buttons = {}
 
+        self.metrics_store = None
+
+        self.resource_monitor = None
+
+        self.metrics_overlay = None
+
+        self.frame_sequence = 0
+
+        self.last_displayed_sequence = -1
+
         cv2.namedWindow(
             self.WINDOW_NAME,
             cv2.WINDOW_AUTOSIZE
@@ -55,6 +68,8 @@ class OpenCVDisplay:
         with self.frame_lock:
 
             self.latest_frame = frame
+
+            self.frame_sequence += 1
 
     def get_frame(self):
 
@@ -573,7 +588,17 @@ class OpenCVDisplay:
 
     def render(self):
 
-        frame = self.get_frame()
+        with self.frame_lock:
+
+            frame = (
+                self.latest_frame.copy()
+                if self.latest_frame is not None
+                else None
+            )
+
+            frame_sequence = self.frame_sequence
+
+        has_frame = frame is not None
 
         if frame is None:
 
@@ -621,12 +646,44 @@ class OpenCVDisplay:
                 cv2.LINE_AA
             )
 
+        canvas = self.draw_metrics(canvas)
+
         cv2.imshow(
             self.WINDOW_NAME,
             canvas
         )
 
+        if (
+            has_frame
+            and self.metrics_store is not None
+            and frame_sequence != self.last_displayed_sequence
+        ):
+
+            self.metrics_store.mark_display_frame()
+
+            self.last_displayed_sequence = frame_sequence
+
         key = cv2.waitKey(1) & 0xFF
+
+        if key in (ord("m"), ord("M")):
+
+            if self.metrics_overlay is not None:
+
+                self.metrics_overlay.visible = (
+                    not self.metrics_overlay.visible
+                )
+
+        elif key == ord("["):
+
+            if self.metrics_overlay is not None:
+
+                self.metrics_overlay.scroll_offset -= 3
+
+        elif key == ord("]"):
+
+            if self.metrics_overlay is not None:
+
+                self.metrics_overlay.scroll_offset += 3
 
         if key == 27:
 
@@ -647,3 +704,43 @@ class OpenCVDisplay:
     def close(self):
 
         cv2.destroyAllWindows()
+
+    def initialize_monitoring(
+        self,
+        metrics_store,
+        resource_monitor
+    ):
+
+        self.metrics_store = metrics_store
+
+        self.resource_monitor = resource_monitor
+
+        self.metrics_overlay = MetricsOverlay(
+            metrics_store=metrics_store,
+            x=10,
+            y=10,
+            width=350,
+            alpha=0.65,
+            font_scale=0.43,
+            line_height=18
+        )
+
+    def draw_metrics(self, frame):
+
+        if self.metrics_overlay is None:
+
+            return frame
+
+        if self.resource_monitor is not None:
+
+            snapshot = (
+                self.resource_monitor.get_snapshot()
+            )
+
+            self.metrics_store.update_resources(
+                snapshot
+            )
+
+        return self.metrics_overlay.draw(
+            frame
+        )

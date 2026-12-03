@@ -22,7 +22,8 @@ class InferenceProbe:
         sequential_inference,
         metadata_adapter,
         log_interval=5.0,
-        metrics_window=10.0
+        metrics_window=10.0,
+        metrics_store=None
     ):
 
         self.sequential_inference = sequential_inference
@@ -32,6 +33,8 @@ class InferenceProbe:
         self.log_interval = log_interval
 
         self.metrics_window = metrics_window
+
+        self.metrics_store = metrics_store
 
         self.lock = RLock()
 
@@ -487,6 +490,14 @@ class InferenceProbe:
             attached_count=attached_count
         )
 
+        self.publish_metrics(
+            source_id=source_id,
+            result=result,
+            extraction_ms=extraction_ms,
+            metadata_ms=metadata_ms,
+            total_ms=total_ms
+        )
+
         self.print_statistics(
             source_id
         )
@@ -578,3 +589,182 @@ class InferenceProbe:
             return Gst.PadProbeReturn.DROP
 
         return Gst.PadProbeReturn.OK
+
+    def publish_metrics(
+        self,
+        source_id,
+        result,
+        extraction_ms,
+        metadata_ms,
+        total_ms
+    ):
+
+        if self.metrics_store is None:
+
+            return
+
+        camera_stats = (
+            self.get_camera_statistics(source_id)
+        )
+
+        scheduler = (
+            self.sequential_inference.roi_scheduler
+        )
+
+        roi_manager = (
+            self.sequential_inference.roi_manager
+        )
+
+        roi_data = {}
+
+        roi_throughput = 0.0
+
+        for state in scheduler.get_statistics(
+            source_id=source_id
+        ):
+
+            roi_id = state["roi_id"]
+
+            stats = self.get_roi_statistics(
+                source_id,
+                roi_id
+            )
+
+            roi = roi_manager.get_roi(
+                source_id,
+                roi_id
+            ) or {}
+
+            actual_fps = stats["actual_fps"]
+
+            enabled = roi.get("enabled", True)
+
+            if enabled:
+
+                roi_throughput += actual_fps
+
+            roi_data[roi_id] = {
+
+                "name": roi.get(
+                    "name",
+                    f"ROI {roi_id[:4]}"
+                ),
+
+                "actual_fps": actual_fps,
+
+                "target_fps": state["target_fps"],
+
+                "priority": state["priority"],
+
+                "enabled": enabled,
+
+                "metrics": stats.get(
+                    "metrics",
+                    {}
+                )
+            }
+
+        # Full-frame fallback
+        if "full_frame" in result["inferred_roi_ids"]:
+
+            stats = self.get_roi_statistics(
+                source_id,
+                "full_frame"
+            )
+
+            config = roi_manager.get_scheduler_config()
+
+            roi_throughput = stats["actual_fps"]
+
+            roi_data["full_frame"] = {
+
+                "name": "Full Frame",
+
+                "actual_fps": stats["actual_fps"],
+
+                "target_fps": config["source_fps"],
+
+                "enabled": True
+            }
+
+        self.metrics_store.update_pipeline({
+
+            "processing_fps": (
+                camera_stats["processing_fps"]
+            ),
+
+            "frame_count": (
+                camera_stats["frame_count"]
+            ),
+
+            "inference_count": (
+                camera_stats["inference_count"]
+            ),
+
+            "roi_throughput": roi_throughput,
+
+            "inference_errors": self.error_count
+        })
+
+        self.metrics_store.update_rois(
+            roi_data
+        )
+
+        # ====================================
+        # Aggregate latency of ROIs
+        # ====================================
+
+        stage_metrics = {
+
+            "extraction_ms": extraction_ms,
+
+            "metadata_ms": metadata_ms,
+
+            "total_probe_ms": total_ms,
+
+            "nms_ms": result.get("nms_ms")
+        }
+
+        stage_keys = {
+
+            "crop_ms": "crop_ms",
+
+            "preprocess_ms": "preprocess_ms",
+
+            "h2d_ms": "h2d_ms",
+
+            "gpu_inference_ms": "gpu_inference_ms",
+
+            "d2h_ms": "d2h_ms",
+
+            "postprocess_ms": "postprocess_ms"
+        }
+
+        roi_metrics = result.get(
+            "roi_metrics",
+            []
+        )
+
+        for output_key, input_key in stage_keys.items():
+
+            values = [
+
+                metrics[input_key]
+
+                for metrics in roi_metrics
+
+                if metrics.get(input_key) is not None
+            ]
+
+            stage_metrics[output_key] = (
+
+                sum(values)
+
+                if values
+
+                else 0.0 if not roi_metrics else None
+            )
+
+        self.metrics_store.update_stages(
+            stage_metrics
+        )
