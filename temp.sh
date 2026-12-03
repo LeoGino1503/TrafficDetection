@@ -7,3 +7,5 @@ gst-launch-1.0 -v \
         video-sink=nveglglessink \
         text-overlay=false \
         sync=false
+
+python3 -m src.deepstream.main

@@ -8,10 +8,40 @@ from gi.repository import Gst, GLib
 
 from src.deepstream.probes.tracker_probe import tracker_probe
 
+import cv2
+import numpy as np
+
+gi.require_version("GstVideo", "1.0")
+
+from gi.repository import GstVideo
+
+gi.require_version("GstRtsp", "1.0")
+
+from gi.repository import GstRtsp
+
+from src.deepstream.roi.roi_scheduler import (
+    ROIScheduler
+)
+
+from src.deepstream.inference.tensorrt_backend import (
+    TensorRTBackend
+)
+
+from src.deepstream.inference.sequential_inference import (
+    SequentialROIInference
+)
+
+from src.deepstream.inference.metadata_adapter import (
+    MetadataAdapter
+)
+
+from src.deepstream.inference.inference_probe import (
+    InferenceProbe
+)
 
 class DeepStreamPipeline:
 
-    def __init__(self):
+    def __init__(self, roi_manager):
 
         Gst.init(None)
 
@@ -27,6 +57,20 @@ class DeepStreamPipeline:
 
         self.source_sink_pad = None
         self.source_linked = False
+
+        self.is_stopping = False
+
+        self.roi_manager = roi_manager
+
+        self.roi_scheduler = None
+
+        self.inference_backend = None
+
+        self.sequential_inference = None
+
+        self.metadata_adapter = None
+
+        self.inference_probe = None
 
         if not self.rtsp_url:
             raise RuntimeError(
@@ -111,6 +155,11 @@ class DeepStreamPipeline:
             source, "cudadec-memtype", 0
         )
 
+        source.connect(
+            "deep-element-added",
+            self.on_source_element_added
+        )
+
         print(
             "[SOURCE] RTSP configured",
             flush=True
@@ -146,6 +195,29 @@ class DeepStreamPipeline:
         return mux
 
     # ==========================================
+    # PREPROCESS
+    # ==========================================
+
+    def create_preprocess(self):
+
+        preprocess = self.create_element(
+            "nvdspreprocess",
+            "roi-preprocess"
+        )
+
+        preprocess.set_property(
+            "config-file",
+            "/app/configs/config_preprocess.txt"
+        )
+
+        print(
+            "[PREPROCESS] Configured 3 ROI",
+            flush=True
+        )
+
+        return preprocess
+
+    # ==========================================
     # YOLO26 INFERENCE
     # ==========================================
 
@@ -172,6 +244,40 @@ class DeepStreamPipeline:
     # NVDCF TRACKER
     # ==========================================
 
+    def create_sink(self):
+
+        sink_type = os.getenv(
+            "DEEPSTREAM_SINK",
+            "nveglglessink"
+        )
+
+        sink = self.create_element(
+            sink_type,
+            "video-sink"
+        )
+
+        self.set_property_safe(sink, "sync", False)
+        self.set_property_safe(sink, "qos", False)
+        self.set_property_safe(sink, "async", False)
+
+        if sink_type == "nveglglessink":
+
+            # Display window size
+            self.set_property_safe(sink, "window-width", 1280)
+            self.set_property_safe(sink, "window-height", 720)
+
+            # Display window position
+            self.set_property_safe(sink, "window-x", 0)
+            self.set_property_safe(sink, "window-y", 0)
+
+        print(f"[SINK] Using {sink_type}", flush=True)
+
+        return sink
+
+        # ==========================================
+    # NVDCF TRACKER
+    # ==========================================
+
     def create_tracker(self):
 
         tracker = self.create_element(
@@ -179,17 +285,9 @@ class DeepStreamPipeline:
             "object-tracker"
         )
 
-        tracker.set_property(
-            "tracker-width", 640
-        )
-
-        tracker.set_property(
-            "tracker-height", 384
-        )
-
-        tracker.set_property(
-            "gpu-id", 0
-        )
+        tracker.set_property("tracker-width", 640)
+        tracker.set_property("tracker-height", 384)
+        tracker.set_property("gpu-id", 0)
 
         tracker.set_property(
             "ll-lib-file",
@@ -374,31 +472,151 @@ class DeepStreamPipeline:
             flush=True
         )
 
+    def initialize_inference(self):
+
+        if self.inference_probe is not None:
+            return
+
+        print(
+            "[PIPELINE] Initializing Sequential ROI Inference",
+            flush=True
+        )
+
+        # ========================================
+        # 1. ROI Scheduler
+        # ========================================
+
+        self.roi_scheduler = ROIScheduler()
+
+        config = self.roi_manager.get_scheduler_config()
+
+        self.roi_scheduler.update_config(
+            source_id=config["source_id"],
+            rois=config["rois"],
+            source_fps=config["source_fps"]
+        )
+
+        # ========================================
+        # 2. TensorRT Backend
+        # ========================================
+
+        self.inference_backend = TensorRTBackend(
+            engine_path=(
+                "/app/models/yolo26n_dynamic_fp32.engine"
+            ),
+            input_width=640,
+            input_height=640,
+            gpu_id=0,
+            conf_threshold=0.25
+        )
+
+        try:
+
+            self.inference_backend.warmup(
+                iterations=10
+            )
+
+            # ========================================
+            # 3. Sequential ROI Inference
+            # ========================================
+
+            self.sequential_inference = SequentialROIInference(
+                roi_manager=self.roi_manager,
+                roi_scheduler=self.roi_scheduler,
+                inference_backend=self.inference_backend,
+                input_width=640,
+                input_height=640,
+                conf_threshold=0.25,
+                nms_threshold=0.45
+            )
+
+            # ========================================
+            # 4. Metadata Adapter
+            # ========================================
+
+            self.metadata_adapter = MetadataAdapter(
+                labels_path="/app/models/labels.txt",
+                component_id=1,
+                border_width=2
+            )
+
+            # ========================================
+            # 5. Inference Probe
+            # ========================================
+
+            self.inference_probe = InferenceProbe(
+                sequential_inference=self.sequential_inference,
+                metadata_adapter=self.metadata_adapter,
+                log_interval=5.0,
+                metrics_window=10.0
+            )
+
+        except Exception:
+
+            self.inference_backend.close()
+
+            self.inference_backend = None
+
+            raise
+
+        print(
+            "[PIPELINE] Sequential ROI Inference initialized",
+            flush=True
+        )
+
     # ==========================================
     # BUILD PIPELINE
     # ==========================================
 
     def build(self):
 
+        self.initialize_inference()
+
         print(
             "[PIPELINE] Creating elements",
             flush=True
         )
 
+        # ========================================
+        # 1. Core DeepStream elements
+        # ========================================
+
         source = self.create_source()
         mux = self.create_streammux()
-        pgie = self.create_inference()
+
+        # Sequential ROI inference elements
+        inference_convert = self.create_inference_convert()
+        inference_caps = self.create_inference_caps()
+
         tracker = self.create_tracker()
         osd = self.create_osd()
-        sink = self.create_sink()
+
+        # ========================================
+        # 2. OpenCV display elements
+        # ========================================
+
+        converter = self.create_display_convert()
+        capsfilter = self.create_display_caps()
+        sink = self.create_appsink()
+
+        # ========================================
+        # 3. Link RTSP source
+        # ========================================
 
         self.link_source(source, mux)
 
+        # ========================================
+        # 4. Link pipeline elements
+        # ========================================
+
         links = [
-            (mux, pgie),
-            (pgie, tracker),
+            (mux, inference_convert),
+            (inference_convert, inference_caps),
+            (inference_caps, tracker),
             (tracker, osd),
-            (osd, sink),
+            (osd, converter),
+            (converter, capsfilter),
+            (capsfilter, sink),
         ]
 
         for src, dst in links:
@@ -415,16 +633,42 @@ class DeepStreamPipeline:
                 flush=True
             )
 
+        # ========================================
+        # 5. Sequential ROI Inference Probe
+        # ========================================
+
+        inference_pad = (
+            inference_caps.get_static_pad("src")
+        )
+
+        if inference_pad is None:
+            raise RuntimeError(
+                "Cannot get inference caps src pad"
+            )
+
+        if getattr(self, "inference_probe", None) is None:
+            raise RuntimeError(
+                "InferenceProbe has not been initialized"
+            )
+
+        self.inference_probe.attach(
+            inference_pad
+        )
+
+        print(
+            "[PIPELINE] Sequential ROI inference probe attached",
+            flush=True
+        )
+
+        # ========================================
+        # 6. Tracking and trail metadata
+        # ========================================
+
         self.attach_tracker_probe(tracker)
 
-        bus = self.pipeline.get_bus()
-
-        bus.add_signal_watch()
-
-        bus.connect(
-            "message",
-            self.on_bus_message
-        )
+        # ========================================
+        # 7. Build completed
+        # ========================================
 
         print(
             "[PIPELINE] Build completed",
@@ -533,3 +777,282 @@ class DeepStreamPipeline:
                 "[PIPELINE] Stopped",
                 flush=True
             )
+
+    def on_new_sample(self, sink):
+
+        sample = sink.emit("pull-sample")
+
+        if sample is None:
+            return Gst.FlowReturn.OK
+
+        buffer = sample.get_buffer()
+        caps = sample.get_caps()
+
+        info = GstVideo.VideoInfo.new_from_caps(caps)
+
+        width = info.width
+        height = info.height
+        stride = info.stride[0]
+
+        success, map_info = buffer.map(
+            Gst.MapFlags.READ
+        )
+
+        if not success:
+            return Gst.FlowReturn.ERROR
+
+        try:
+
+            video_meta = GstVideo.buffer_get_video_meta(
+                buffer
+            )
+
+            offset = info.offset[0]
+
+            if video_meta is not None:
+
+                stride = video_meta.stride[0]
+                offset = video_meta.offset[0]
+
+            rgba = np.ndarray(
+                shape=(height, width, 4),
+                dtype=np.uint8,
+                buffer=map_info.data,
+                offset=offset,
+                strides=(stride, 4, 1)
+            )
+
+            frame = cv2.cvtColor(
+                rgba,
+                cv2.COLOR_RGBA2BGR
+            )
+
+            self.display.publish(frame)
+
+        finally:
+
+            buffer.unmap(map_info)
+
+        return Gst.FlowReturn.OK
+
+    def create_display_convert(self):
+
+        converter = self.create_element(
+            "nvvideoconvert",
+            "display-converter"
+        )
+
+        return converter
+
+    def create_display_caps(self):
+
+        capsfilter = self.create_element(
+            "capsfilter",
+            "display-caps"
+        )
+
+        capsfilter.set_property(
+            "caps",
+            Gst.Caps.from_string(
+                "video/x-raw,"
+                "format=RGBA,"
+                "width=1280,"
+                "height=720"
+            )
+        )
+
+        return capsfilter
+
+
+    def create_appsink(self):
+
+        sink = self.create_element(
+            "appsink",
+            "video-appsink"
+        )
+
+        sink.set_property("emit-signals", True)
+        sink.set_property("sync", False)
+        sink.set_property("async", False)
+
+        sink.set_property("max-buffers", 1)
+        sink.set_property("drop", True)
+
+        sink.set_property("wait-on-eos", False)
+        sink.set_property("enable-last-sample", False)
+
+        sink.connect(
+            "new-sample",
+            self.on_new_sample
+        )
+
+        return sink
+
+    def on_rtsp_before_send(self, source, message):
+
+        if not self.is_stopping:
+            return True
+
+        try:
+
+            result, method, uri, version = (
+                message.parse_request()
+            )
+
+            if result == GstRtsp.RTSPResult.OK:
+
+                if method == GstRtsp.RTSPMethod.PAUSE:
+
+                    print(
+                        "[RTSP] Skip PAUSE during shutdown",
+                        flush=True
+                    )
+
+                    return False
+
+        except Exception as error:
+
+            print(
+                f"[RTSP] before-send: {error}",
+                flush=True
+            )
+
+        return True
+
+    def on_source_element_added(
+        self,
+        bin_element,
+        sub_bin,
+        element
+    ):
+
+        factory = element.get_factory()
+
+        if factory is None:
+            return
+
+        if factory.get_name() != "rtspsrc":
+            return
+
+        print(
+            f"[RTSP] Found source: {element.get_name()}",
+            flush=True
+        )
+
+        properties = {
+            "teardown-timeout": 100000000,
+            "tcp-timeout": 5000000,
+            "do-rtsp-keep-alive": True,
+        }
+
+        for name, value in properties.items():
+
+            if element.find_property(name) is not None:
+
+                element.set_property(name, value)
+
+                print(
+                    f"[RTSP] {name}={value}",
+                    flush=True
+                )
+
+        element.connect(
+            "before-send",
+            self.on_rtsp_before_send
+        )
+
+    def create_inference_convert(self):
+
+        converter = self.create_element(
+            "nvvideoconvert",
+            "inference-convert"
+        )
+
+        converter.set_property(
+            "gpu-id",
+            0
+        )
+
+        converter.set_property(
+            "nvbuf-memory-type",
+            3
+        )
+
+        return converter
+
+    def create_inference_caps(self):
+
+        capsfilter = self.create_element(
+            "capsfilter",
+            "inference-caps"
+        )
+
+        capsfilter.set_property(
+            "caps",
+            Gst.Caps.from_string(
+                "video/x-raw(memory:NVMM),format=RGBA"
+            )
+        )
+
+        return capsfilter
+
+    def update_roi_config(self):
+
+        if self.roi_scheduler is None:
+
+            raise RuntimeError(
+                "ROI Scheduler is not initialized"
+            )
+
+        config = self.roi_manager.get_scheduler_config()
+
+        self.roi_scheduler.update_config(
+            source_id=config["source_id"],
+            rois=config["rois"],
+            source_fps=config["source_fps"]
+        )
+
+        print(
+            "[PIPELINE] ROI Scheduler updated",
+            flush=True
+        )
+
+        for roi in config["rois"]:
+
+            print(
+                f"[ROI] {roi['id']} | "
+                f"FPS={roi['target_fps']} | "
+                f"Priority={roi['priority']} | "
+                f"Enabled={roi['enabled']}",
+                flush=True
+            )
+
+    def release_inference(self):
+
+        print(
+            "[PIPELINE] Releasing inference resources",
+            flush=True
+        )
+
+        if self.inference_probe is not None:
+
+            self.inference_probe.detach()
+
+            self.inference_probe = None
+
+        if self.inference_backend is not None:
+
+            self.inference_backend.close()
+
+            self.inference_backend = None
+
+        self.sequential_inference = None
+
+        self.metadata_adapter = None
+
+        self.roi_scheduler = None
+
+        print(
+            "[PIPELINE] Inference resources released",
+            flush=True
+        )

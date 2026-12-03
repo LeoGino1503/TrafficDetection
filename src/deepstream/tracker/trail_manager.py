@@ -7,6 +7,7 @@ from math import hypot
 class TrackState:
     track_id: int
     class_id: int
+    smoothed_position: tuple = None
 
     trail_points: deque = field(
         default_factory=lambda: deque(maxlen=100)
@@ -88,22 +89,33 @@ class TrailManager:
         state.outside_frames = 0
         state.last_seen_frame = frame_num
 
+        # Adaptive EMA
+        smoothed_point = self.smooth_point(
+            state.smoothed_position,
+            point
+        )
+
+        state.smoothed_position = smoothed_point
+
+        # Distance-based sampling
         if not state.trail_points:
 
-            state.trail_points.append(point)
+            state.trail_points.append(smoothed_point)
 
         else:
 
             last_point = state.trail_points[-1]
 
-            dist = self.distance(
+            distance = self.distance(
                 last_point,
-                point
+                smoothed_point
             )
 
-            if dist >= self.min_distance:
+            if distance >= self.min_distance:
 
-                state.trail_points.append(point)
+                state.trail_points.append(
+                    smoothed_point
+                )
 
         state.last_position = point
 
@@ -157,3 +169,28 @@ class TrailManager:
         )
 
         self.tracks.pop(key, None)
+
+    def smooth_point(self, previous, current):
+
+        if previous is None:
+            return current
+
+        distance = self.distance(previous, current)
+
+        # Adaptive smoothing
+        if distance < 5:
+            alpha = 0.15
+
+        elif distance < 20:
+            alpha = 0.4
+
+        elif distance < 50:
+            alpha = 0.7
+
+        else:
+            alpha = 0.9
+
+        x = alpha * current[0] + (1 - alpha) * previous[0]
+        y = alpha * current[1] + (1 - alpha) * previous[1]
+
+        return (x, y)

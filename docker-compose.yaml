@@ -50,6 +50,11 @@ services:
 
         ONNX=/app/models/yolo26n.onnx
         ENGINE=/app/models/yolo26n_b1_gpu0_fp32.engine
+
+        # Dynamic model
+        DYNAMIC_ONNX=/app/models/yolo26n_dynamic.onnx
+        DYNAMIC_ENGINE=/app/models/yolo26n_dynamic_fp32.engine
+
         TRTEXEC=/usr/src/tensorrt/bin/trtexec
 
         # ========================================
@@ -147,6 +152,37 @@ services:
         fi
 
         # ========================================
+        # 6.2. Build Dynamic TensorRT Engine
+        # ========================================
+
+        if [ -s "$$DYNAMIC_ONNX" ]; then
+
+            if [ ! -s "$$DYNAMIC_ENGINE" ] || \
+              [ "$$DYNAMIC_ONNX" -nt "$$DYNAMIC_ENGINE" ]; then
+
+                echo "[BUILD] Building Dynamic TensorRT FP32 Engine..."
+
+                "$$TRTEXEC" \
+                    --onnx="$$DYNAMIC_ONNX" \
+                    --saveEngine="$$DYNAMIC_ENGINE.tmp" \
+                    --minShapes=input:1x3x320x320 \
+                    --optShapes=input:3x3x640x640 \
+                    --maxShapes=input:4x3x960x960 \
+                    --skipInference
+
+                mv "$$DYNAMIC_ENGINE.tmp" "$$DYNAMIC_ENGINE"
+
+                echo "[BUILD] Dynamic Engine built successfully."
+
+            else
+                echo "[BUILD] Dynamic Engine already exists."
+            fi
+
+        else
+            echo "[WARNING] Dynamic ONNX not found. Skipping."
+        fi
+
+        # ========================================
         # 7. Verify artifacts
         # ========================================
 
@@ -166,4 +202,60 @@ services:
 
         python3 -c "import pyds; print('[CHECK] NVIDIA PyDS OK')"
         
+        if ! python3 -c "import cv2" >/dev/null 2>&1; then
+            echo "[SETUP] Installing NVIDIA OpenCV"
+
+            python3 -m pip install --no-cache-dir \
+            "numpy<2" \
+            opencv-python==4.10.0.84
+        fi
+
+        python3 -c "import cv2; print('[CHECK] OpenCV OK')"
+
+        # ========================================
+        # 8. Install TensorRT Python Bindings
+        # ========================================
+
+        if ! python3 -c "import tensorrt" >/dev/null 2>&1; then
+
+            echo "[SETUP] Installing TensorRT Python bindings"
+
+            TRT_VERSION=$$(dpkg-query -W -f='$${Version}' libnvinfer8)
+
+            echo "[SETUP] TensorRT version: $$TRT_VERSION"
+
+            apt-get update
+
+            apt-get install -y \
+                "python3-libnvinfer=$$TRT_VERSION"
+
+        fi
+
+        python3 -c "import tensorrt as trt; print('[CHECK] TensorRT Python:', trt.__version__)"
+
+        # ========================================
+        # 9. Install PyCUDA
+        # ========================================
+
+        if ! python3 -c "import pycuda.driver" >/dev/null 2>&1; then
+
+            echo "[SETUP] Installing PyCUDA"
+
+            python3 -m pip install --no-cache-dir pycuda
+
+        fi
+
+        python3 -c "import pycuda.driver as cuda; cuda.init(); print('[CHECK] PyCUDA GPU:', cuda.Device(0).name())"
+
+        # ========================================
+        # 10. Verify Python Dependencies
+        # ========================================
+
+        python3 -c "import numpy; print('[CHECK] NumPy:', numpy.__version__)"
+        python3 -c "import pyds; print('[CHECK] PyDS OK')"
+        python3 -c "import cv2; print('[CHECK] OpenCV:', cv2.__version__)"
+        python3 -c "import tensorrt as trt; print('[CHECK] TensorRT:', trt.__version__)"
+
+        echo "[READY] DeepStream environment is ready."
+
         exec sleep infinity

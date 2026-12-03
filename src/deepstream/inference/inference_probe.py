@@ -1,0 +1,580 @@
+import time
+import traceback
+
+from collections import defaultdict, deque
+from threading import RLock
+
+import cv2
+import numpy as np
+import pyds
+
+import gi
+
+gi.require_version("Gst", "1.0")
+
+from gi.repository import Gst
+
+
+class InferenceProbe:
+
+    def __init__(
+        self,
+        sequential_inference,
+        metadata_adapter,
+        log_interval=5.0,
+        metrics_window=10.0
+    ):
+
+        self.sequential_inference = sequential_inference
+
+        self.metadata_adapter = metadata_adapter
+
+        self.log_interval = log_interval
+
+        self.metrics_window = metrics_window
+
+        self.lock = RLock()
+
+        self.enabled = True
+
+        self.frame_counts = defaultdict(int)
+
+        self.inference_counts = defaultdict(int)
+
+        self.roi_timestamps = defaultdict(deque)
+
+        self.camera_timestamps = defaultdict(deque)
+
+        self.camera_metrics = {}
+
+        self.roi_metrics = {}
+
+        self.last_log_time = {}
+
+        self.error_count = 0
+
+        self.probe_id = None
+
+        self.probe_pad = None
+
+    # ========================================
+    # ATTACH PROBE
+    # ========================================
+
+    def attach(self, pad):
+
+        if pad is None:
+            raise ValueError("Invalid GstPad")
+
+        if self.probe_id is not None:
+            raise RuntimeError(
+                "Inference probe already attached"
+            )
+
+        self.probe_pad = pad
+
+        self.probe_id = pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            self.probe_callback
+        )
+
+        print(
+            "[INFERENCE PROBE] Attached",
+            flush=True
+        )
+
+        return self.probe_id
+
+    # ========================================
+    # DETACH PROBE
+    # ========================================
+
+    def detach(self):
+
+        self.enabled = False
+
+        if (
+            self.probe_pad is not None
+            and self.probe_id is not None
+        ):
+
+            self.probe_pad.remove_probe(
+                self.probe_id
+            )
+
+        self.probe_id = None
+
+        self.probe_pad = None
+
+        print(
+            "[INFERENCE PROBE] Detached",
+            flush=True
+        )
+
+    # ========================================
+    # EXTRACT FRAME
+    # ========================================
+
+    def extract_frame(
+        self,
+        gst_buffer,
+        frame_meta
+    ):
+
+        surface = pyds.get_nvds_buf_surface(
+            hash(gst_buffer),
+            frame_meta.batch_id
+        )
+
+        if surface is None:
+            raise RuntimeError(
+                "Cannot extract NvBufSurface"
+            )
+
+        if (
+            surface.ndim != 3
+            or surface.shape[2] != 4
+        ):
+
+            raise RuntimeError(
+                f"Expected RGBA frame, "
+                f"received {surface.shape}"
+            )
+
+        # Create an independent BGR array.
+        # Original DeepStream surface is unchanged.
+
+        frame = cv2.cvtColor(
+            surface,
+            cv2.COLOR_RGBA2BGR
+        )
+
+        return frame
+
+    # ========================================
+    # UPDATE METRICS
+    # ========================================
+
+    def update_metrics(
+        self,
+        source_id,
+        result,
+        extraction_ms,
+        metadata_ms,
+        total_ms,
+        attached_count
+    ):
+
+        now = time.monotonic()
+
+        with self.lock:
+
+            self.frame_counts[source_id] += 1
+
+            self.camera_timestamps[
+                source_id
+            ].append(now)
+
+            self.inference_counts[source_id] += (
+                result["inference_count"]
+            )
+
+            for roi_id in result[
+                "inferred_roi_ids"
+            ]:
+
+                key = (
+                    source_id,
+                    roi_id
+                )
+
+                self.roi_timestamps[key].append(
+                    now
+                )
+
+            for metrics in result[
+                "roi_metrics"
+            ]:
+
+                key = (
+                    source_id,
+                    metrics["roi_id"]
+                )
+
+                self.roi_metrics[key] = dict(
+                    metrics
+                )
+
+            self.camera_metrics[source_id] = {
+                "frame_number": (
+                    result["frame_number"]
+                ),
+
+                "extraction_ms": extraction_ms,
+
+                "sequential_inference_ms": (
+                    result["total_latency_ms"]
+                ),
+
+                "metadata_ms": metadata_ms,
+
+                "total_probe_ms": total_ms,
+
+                "inferred_roi_ids": list(
+                    result["inferred_roi_ids"]
+                ),
+
+                "detection_count": attached_count
+            }
+
+    # ========================================
+    # CALCULATE FPS
+    # ========================================
+
+    def calculate_fps(self, timestamps):
+
+        now = time.monotonic()
+
+        cutoff = now - self.metrics_window
+
+        while timestamps and timestamps[0] < cutoff:
+
+            timestamps.popleft()
+
+        if len(timestamps) < 2:
+            return 0.0
+
+        elapsed = now - timestamps[0]
+
+        if elapsed <= 0:
+            return 0.0
+
+        return (
+            len(timestamps) - 1
+        ) / elapsed
+
+    # ========================================
+    # GET CAMERA STATISTICS
+    # ========================================
+
+    def get_camera_statistics(
+        self,
+        source_id
+    ):
+
+        with self.lock:
+
+            return {
+                "source_id": source_id,
+
+                "processing_fps": self.calculate_fps(
+                    self.camera_timestamps[source_id]
+                ),
+
+                "frame_count": (
+                    self.frame_counts[source_id]
+                ),
+
+                "inference_count": (
+                    self.inference_counts[source_id]
+                ),
+
+                "metrics": dict(
+                    self.camera_metrics.get(
+                        source_id,
+                        {}
+                    )
+                )
+            }
+
+    # ========================================
+    # GET ROI STATISTICS
+    # ========================================
+
+    def get_roi_statistics(
+        self,
+        source_id,
+        roi_id
+    ):
+
+        key = (
+            source_id,
+            roi_id
+        )
+
+        with self.lock:
+
+            return {
+                "source_id": source_id,
+
+                "roi_id": roi_id,
+
+                "actual_fps": self.calculate_fps(
+                    self.roi_timestamps[key]
+                ),
+
+                "metrics": dict(
+                    self.roi_metrics.get(
+                        key,
+                        {}
+                    )
+                )
+            }
+
+    # ========================================
+    # PERIODIC LOGGING
+    # ========================================
+
+    def print_statistics(
+        self,
+        source_id
+    ):
+
+        now = time.monotonic()
+
+        last_log = self.last_log_time.get(
+            source_id,
+            0
+        )
+
+        if now - last_log < self.log_interval:
+            return
+
+        self.last_log_time[source_id] = now
+
+        stats = self.get_camera_statistics(
+            source_id
+        )
+
+        metrics = stats["metrics"]
+
+        print(
+            f"\n[CAMERA {source_id}] "
+            f"FPS={stats['processing_fps']:.2f} | "
+            f"Frames={stats['frame_count']} | "
+            f"Inferences={stats['inference_count']}",
+            flush=True
+        )
+
+        print(
+            f"[LATENCY] "
+            f"Extract={metrics.get('extraction_ms', 0):.2f} ms | "
+            f"Sequential={metrics.get('sequential_inference_ms', 0):.2f} ms | "
+            f"Metadata={metrics.get('metadata_ms', 0):.2f} ms | "
+            f"Total={metrics.get('total_probe_ms', 0):.2f} ms",
+            flush=True
+        )
+
+        scheduler = (
+            self.sequential_inference.roi_scheduler
+        )
+
+        for state in scheduler.get_statistics(
+            source_id=source_id
+        ):
+
+            roi_id = state["roi_id"]
+
+            roi_stats = self.get_roi_statistics(
+                source_id,
+                roi_id
+            )
+
+            roi_metrics = roi_stats["metrics"]
+
+            print(
+                f"[ROI {roi_id}] "
+                f"Target={state['target_fps']:.2f} FPS | "
+                f"Actual={roi_stats['actual_fps']:.2f} FPS | "
+                f"Priority={state['priority']} | "
+                f"Latency={roi_metrics.get('total_ms', 0):.2f} ms | "
+                f"Objects={roi_metrics.get('detection_count', 0)}",
+                flush=True
+            )
+
+    # ========================================
+    # PROCESS ONE CAMERA FRAME
+    # ========================================
+
+    def process_frame(
+        self,
+        gst_buffer,
+        batch_meta,
+        frame_meta
+    ):
+
+        start_time = time.perf_counter()
+
+        source_id = int(
+            frame_meta.source_id
+        )
+
+        frame_number = int(
+            frame_meta.frame_num
+        )
+
+        frame_time = time.monotonic()
+
+        # ------------------------------------
+        # 1. Extract camera frame
+        # ------------------------------------
+
+        extraction_start = time.perf_counter()
+
+        frame = self.extract_frame(
+            gst_buffer,
+            frame_meta
+        )
+
+        extraction_ms = (
+            time.perf_counter()
+            - extraction_start
+        ) * 1000
+
+        frame_height, frame_width = (
+            frame.shape[:2]
+        )
+
+        # ------------------------------------
+        # 2. Sequential ROI inference
+        # ------------------------------------
+
+        result = (
+            self.sequential_inference.process_frame(
+                source_id=source_id,
+                frame=frame,
+                frame_number=frame_number,
+                frame_time=frame_time
+            )
+        )
+
+        # ------------------------------------
+        # 3. Attach detection metadata
+        # ------------------------------------
+
+        metadata_start = time.perf_counter()
+
+        attached_count = (
+            self.metadata_adapter.attach_detections(
+                batch_meta=batch_meta,
+                frame_meta=frame_meta,
+                result=result,
+                frame_width=frame_width,
+                frame_height=frame_height
+            )
+        )
+
+        metadata_ms = (
+            time.perf_counter()
+            - metadata_start
+        ) * 1000
+
+        # ------------------------------------
+        # 4. Update metrics
+        # ------------------------------------
+
+        total_ms = (
+            time.perf_counter()
+            - start_time
+        ) * 1000
+
+        self.update_metrics(
+            source_id=source_id,
+            result=result,
+            extraction_ms=extraction_ms,
+            metadata_ms=metadata_ms,
+            total_ms=total_ms,
+            attached_count=attached_count
+        )
+
+        self.print_statistics(
+            source_id
+        )
+
+    # ========================================
+    # GSTREAMER PAD PROBE CALLBACK
+    # ========================================
+
+    def probe_callback(
+        self,
+        pad,
+        info
+    ):
+
+        if not self.enabled:
+            return Gst.PadProbeReturn.OK
+
+        gst_buffer = info.get_buffer()
+
+        if gst_buffer is None:
+            return Gst.PadProbeReturn.OK
+
+        try:
+
+            batch_meta = (
+                pyds.gst_buffer_get_nvds_batch_meta(
+                    hash(gst_buffer)
+                )
+            )
+
+            if batch_meta is None:
+                return Gst.PadProbeReturn.OK
+
+            frame_list = batch_meta.frame_meta_list
+
+            while frame_list is not None:
+
+                try:
+
+                    frame_meta = (
+                        pyds.NvDsFrameMeta.cast(
+                            frame_list.data
+                        )
+                    )
+
+                except StopIteration:
+                    break
+
+                try:
+
+                    self.process_frame(
+                        gst_buffer=gst_buffer,
+                        batch_meta=batch_meta,
+                        frame_meta=frame_meta
+                    )
+
+                except Exception as error:
+
+                    self.error_count += 1
+
+                    print(
+                        f"[INFERENCE ERROR] "
+                        f"Source={frame_meta.source_id} | "
+                        f"Frame={frame_meta.frame_num} | "
+                        f"Error={error}",
+                        flush=True
+                    )
+
+                    traceback.print_exc()
+
+                    # Fail closed rather than forwarding
+                    # potentially incomplete detection metadata.
+
+                    return Gst.PadProbeReturn.DROP
+
+                try:
+
+                    frame_list = frame_list.next
+
+                except StopIteration:
+                    break
+
+        except Exception:
+
+            self.error_count += 1
+
+            traceback.print_exc()
+
+            return Gst.PadProbeReturn.DROP
+
+        return Gst.PadProbeReturn.OK

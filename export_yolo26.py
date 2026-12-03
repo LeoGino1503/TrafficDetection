@@ -61,7 +61,7 @@ def yolo26_export(weights, device, fuse=True):
         model = model.fuse()
     for k, m in model.named_modules():
         if isinstance(m, (Detect, v10Detect)):
-            m.dynamic = False
+            m.dynamic = True
             m.export = True
             m.format = "onnx"
             if m.__class__.__name__ == "Detect":
@@ -105,10 +105,13 @@ def main(args):
 
     dynamic_axes = {
         "input": {
-            0: "batch"
+            0: "batch",
+            2: "height",
+            3: "width"
         },
         "output": {
-            0: "batch"
+            0: "batch",
+            1: "num_predictions"
         }
     }
 
