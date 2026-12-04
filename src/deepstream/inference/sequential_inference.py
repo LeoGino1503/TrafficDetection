@@ -8,6 +8,8 @@ import numpy as np
 
 class SequentialROIInference:
 
+    MIN_INFERENCE_CROP_SIZE = 320
+
     def __init__(
         self,
         roi_manager,
@@ -278,11 +280,29 @@ class SequentialROIInference:
 
         rectangle_start = time.perf_counter()
 
-        rectangle = self.polygon_to_rectangle(
+        x, y, width, height = self.polygon_to_rectangle(
             roi["points"],
             frame_width,
             frame_height
         )
+
+        crop_width = min(
+            frame_width, max(width, self.MIN_INFERENCE_CROP_SIZE)
+        )
+        crop_height = min(
+            frame_height, max(height, self.MIN_INFERENCE_CROP_SIZE)
+        )
+
+        # Center the expanded crop and shift it inside the frame at edges.
+        crop_x = min(
+            max(0, x - (crop_width - width) // 2),
+            frame_width - crop_width
+        )
+        crop_y = min(
+            max(0, y - (crop_height - height) // 2),
+            frame_height - crop_height
+        )
+        rectangle = (crop_x, crop_y, crop_width, crop_height)
 
         rectangle_ms = (
             time.perf_counter() - rectangle_start

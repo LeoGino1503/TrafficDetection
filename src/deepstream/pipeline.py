@@ -83,6 +83,28 @@ class DeepStreamPipeline:
 
         self.tracking_metrics_lock = RLock()
 
+        self.display_fps = float(
+            os.getenv("DISPLAY_FPS", "30")
+        )
+
+        self.display_pipeline_fps_limit = (
+            os.getenv(
+                "DISPLAY_PIPELINE_FPS_LIMIT",
+                "True"
+            ).lower() == "true"
+        )
+
+        self.display_interval = (
+            1.0 / self.display_fps
+            if self.display_fps > 0
+            else 0.0
+        )
+
+        self.next_display_time = None
+
+        self.display_passed_frames = 0
+        self.display_dropped_frames = 0
+
         if not self.rtsp_url:
             raise RuntimeError(
                 "RTSP_URL is not configured"
@@ -823,6 +845,8 @@ class DeepStreamPipeline:
         # Tracking and trail metadata
         self.attach_tracker_probe(tracker)
 
+        self.attach_display_fps_probe(osd)
+
         # ========================================
         # 7. Build completed
         # ========================================
@@ -1241,3 +1265,79 @@ class DeepStreamPipeline:
             flush=True
         )
 
+    def display_fps_probe_callback(
+        self,
+        pad,
+        info,
+        user_data=None
+    ):
+
+        if not self.display_pipeline_fps_limit:
+            return Gst.PadProbeReturn.OK
+
+        if self.display_interval <= 0:
+            return Gst.PadProbeReturn.OK
+
+        gst_buffer = info.get_buffer()
+
+        if gst_buffer is None:
+            return Gst.PadProbeReturn.OK
+
+        now = time.monotonic()
+
+        # First frame
+        if self.next_display_time is None:
+
+            self.next_display_time = (
+                now + self.display_interval
+            )
+
+            self.display_passed_frames += 1
+
+            return Gst.PadProbeReturn.OK
+
+        # Drop frames before display deadline
+        if now < self.next_display_time:
+
+            self.display_dropped_frames += 1
+
+            return Gst.PadProbeReturn.DROP
+
+        # Advance schedule without accumulating drift
+        elapsed = now - self.next_display_time
+
+        skipped_intervals = (
+            int(elapsed / self.display_interval) + 1
+        )
+
+        self.next_display_time += (
+            skipped_intervals * self.display_interval
+        )
+
+        self.display_passed_frames += 1
+
+        return Gst.PadProbeReturn.OK
+
+    def attach_display_fps_probe(self, osd):
+
+        sink_pad = osd.get_static_pad("sink")
+
+        if sink_pad is None:
+
+            raise RuntimeError(
+                "Cannot get nvdsosd sink pad"
+            )
+
+        self.display_fps_probe_id = (
+            sink_pad.add_probe(
+                Gst.PadProbeType.BUFFER,
+                self.display_fps_probe_callback,
+                None
+            )
+        )
+
+        print(
+            f"[DISPLAY] Pipeline FPS limit: "
+            f"{self.display_fps}",
+            flush=True
+        )

@@ -1,3 +1,4 @@
+import os
 import time
 import queue
 import threading
@@ -432,7 +433,10 @@ def main():
 
     manager = ROIManager()
 
-    display = OpenCVDisplay(manager)
+    display = OpenCVDisplay(
+        manager,
+        display_fps=int(os.getenv("DISPLAY_FPS", "30"))
+    )
 
     metrics_store = MetricsStore(
         fps_window=5.0
@@ -444,8 +448,8 @@ def main():
         history_seconds=1800
     )
 
-    benchmark_report = BenchmarkReport(
-        reports_dir="/app/reports"
+    benchmark_report_enabled = (
+        os.getenv("BENCHMARK_REPORT_ENABLED", "1") != "0"
     )
 
     display.initialize_monitoring(
@@ -510,28 +514,32 @@ def main():
 
         try:
 
-            resource_history = (
-                resource_monitor.get_history()
-            )
+            if benchmark_report_enabled:
 
-            performance_history = (
-                metrics_store.get_performance_history()
-            )
-
-            if resource_history and performance_history:
-
-                benchmark_report.export(
-                    resource_history=resource_history,
-                    performance_history=performance_history,
-                    column="On DeepStream"
+                resource_history = (
+                    resource_monitor.get_history()
                 )
 
-            else:
-
-                print(
-                    "[BENCHMARK] No benchmark data available",
-                    flush=True
+                performance_history = (
+                    metrics_store.get_performance_history()
                 )
+
+                if resource_history and performance_history:
+
+                    BenchmarkReport(
+                        reports_dir="/app/reports"
+                    ).export(
+                        resource_history=resource_history,
+                        performance_history=performance_history,
+                        column="On DeepStream"
+                    )
+
+                else:
+
+                    print(
+                        "[BENCHMARK] No benchmark data available",
+                        flush=True
+                    )
 
         except Exception as error:
 
