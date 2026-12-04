@@ -23,6 +23,10 @@ class MetricsStore:
 
         self.display_timestamps = deque()
 
+        self.performance_history = deque(maxlen=18000)
+
+        self.last_sample_time = 0.0
+
     # ========================================
     # RESOURCE METRICS
     # ========================================
@@ -142,3 +146,48 @@ class MetricsStore:
                     self.rois
                 )
             }
+
+    # ========================================
+    # SAMPLE PERFORMANCE METRICS
+    # ========================================
+
+    def sample_performance(self):
+
+        now = time.monotonic()
+
+        with self.lock:
+
+            # Sample once per second
+            if now - self.last_sample_time < 1.0:
+                return
+
+            self.last_sample_time = now
+
+            sample = {
+                "timestamp": now,
+
+                "display_fps": self.get_display_fps(),
+
+                "detect_fps": self.pipeline.get(
+                    "detect_fps"
+                ),
+
+                "detection_latency_ms": self.stages.get(
+                    "detection_latency_ms"
+                )
+            }
+
+            self.performance_history.append(sample)
+
+    # ========================================
+    # GET PERFORMANCE HISTORY
+    # ========================================
+
+    def get_performance_history(self):
+
+        with self.lock:
+
+            return [
+                item.copy()
+                for item in self.performance_history
+            ]

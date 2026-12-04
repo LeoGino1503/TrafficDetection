@@ -1,0 +1,16 @@
+﻿Chỉ số,On DeepStream,Normal
+Video FPS,— / —,— / —
+Detect FPS,— / —,— / —
+Thời gian 1 lần detect (ms),— / —,— / —
+CPU tiến trình (%),— / —,— / —
+CPU toàn máy (%),— / —,— / —
+RAM tiến trình (MB),— / —,— / —
+RAM toàn máy (%),— / —,— / —
+GPU sử dụng (%),— / —,— / —
+Bộ giải mã NVDEC (%),— / —,— / —
+VRAM của tiến trình (MB),— / —,— / —
+VRAM đã dùng (MB),— / —,— / —
+Điện năng GPU (W),— / —,— / —
+Nhiệt độ GPU (°C),— / —,— / —
+Xung nhịp GPU (MHz),— / —,— / —
+Quy ước: Mỗi ô hiển thị Average / Max. Các giá trị sẽ được điền sau khi benchmark thực tế.,,

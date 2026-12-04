@@ -25,6 +25,10 @@ from src.deepstream.monitoring.metrics_store import (
     MetricsStore
 )
 
+from src.deepstream.monitoring.benchmark_report import (
+    BenchmarkReport
+)
+
 class PipelineWorker:
 
     def __init__(self, manager, display):
@@ -440,6 +444,10 @@ def main():
         history_seconds=1800
     )
 
+    benchmark_report = BenchmarkReport(
+        reports_dir="/app/reports"
+    )
+
     display.initialize_monitoring(
         metrics_store=metrics_store,
         resource_monitor=resource_monitor
@@ -502,13 +510,51 @@ def main():
 
         try:
 
-            worker.shutdown()
+            resource_history = (
+                resource_monitor.get_history()
+            )
+
+            performance_history = (
+                metrics_store.get_performance_history()
+            )
+
+            if resource_history and performance_history:
+
+                benchmark_report.export(
+                    resource_history=resource_history,
+                    performance_history=performance_history,
+                    column="On DeepStream"
+                )
+
+            else:
+
+                print(
+                    "[BENCHMARK] No benchmark data available",
+                    flush=True
+                )
+
+        except Exception as error:
+
+            print(
+                f"[BENCHMARK ERROR] {error}",
+                flush=True
+            )
 
         finally:
 
-            resource_monitor.stop()
+            try:
 
-            display.close()
+                resource_monitor.stop()
+
+            finally:
+
+                try:
+
+                    worker.shutdown()
+
+                finally:
+
+                    display.close()
 
 
 if __name__ == "__main__":

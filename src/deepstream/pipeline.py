@@ -38,6 +38,11 @@ from src.deepstream.inference.metadata_adapter import (
 from src.deepstream.inference.inference_probe import (
     InferenceProbe
 )
+import time
+
+from threading import RLock
+
+import pyds
 
 class DeepStreamPipeline:
 
@@ -73,6 +78,10 @@ class DeepStreamPipeline:
         self.inference_probe = None
 
         self.metrics_store = None
+
+        self.tracking_timestamps = {}
+
+        self.tracking_metrics_lock = RLock()
 
         if not self.rtsp_url:
             raise RuntimeError(
@@ -445,6 +454,142 @@ class DeepStreamPipeline:
                 flush=True
             )
 
+    def tracker_latency_start(self, pad, info):
+
+        gst_buffer = info.get_buffer()
+
+        if gst_buffer is None:
+            return Gst.PadProbeReturn.OK
+
+        batch_meta = (
+            pyds.gst_buffer_get_nvds_batch_meta(
+                hash(gst_buffer)
+            )
+        )
+
+        if batch_meta is None:
+            return Gst.PadProbeReturn.OK
+
+        now = time.perf_counter()
+
+        frame_list = batch_meta.frame_meta_list
+
+        with self.tracking_metrics_lock:
+
+            # Remove expired timestamps
+            expired_keys = [
+                key
+                for key, timestamp
+                in self.tracking_timestamps.items()
+                if now - timestamp > 10.0
+            ]
+
+            for key in expired_keys:
+
+                self.tracking_timestamps.pop(
+                    key,
+                    None
+                )
+
+            while frame_list is not None:
+
+                try:
+
+                    frame_meta = (
+                        pyds.NvDsFrameMeta.cast(
+                            frame_list.data
+                        )
+                    )
+
+                    key = (
+                        int(frame_meta.source_id),
+                        int(frame_meta.frame_num)
+                    )
+
+                    self.tracking_timestamps[key] = now
+
+                    frame_list = frame_list.next
+
+                except StopIteration:
+                    break
+
+        return Gst.PadProbeReturn.OK
+
+    def tracker_latency_end(self, pad, info):
+
+        now = time.perf_counter()
+
+        gst_buffer = info.get_buffer()
+
+        if gst_buffer is None:
+            return Gst.PadProbeReturn.OK
+
+        batch_meta = (
+            pyds.gst_buffer_get_nvds_batch_meta(
+                hash(gst_buffer)
+            )
+        )
+
+        if batch_meta is None:
+            return Gst.PadProbeReturn.OK
+
+        frame_list = batch_meta.frame_meta_list
+
+        latencies = []
+
+        while frame_list is not None:
+
+            try:
+
+                frame_meta = (
+                    pyds.NvDsFrameMeta.cast(
+                        frame_list.data
+                    )
+                )
+
+                key = (
+                    int(frame_meta.source_id),
+                    int(frame_meta.frame_num)
+                )
+
+                with self.tracking_metrics_lock:
+
+                    start_time = (
+                        self.tracking_timestamps.pop(
+                            key,
+                            None
+                        )
+                    )
+
+                if start_time is not None:
+
+                    tracking_ms = (
+                        now - start_time
+                    ) * 1000
+
+                    latencies.append(
+                        tracking_ms
+                    )
+
+                frame_list = frame_list.next
+
+            except StopIteration:
+                break
+
+        if (
+            latencies
+            and self.metrics_store is not None
+        ):
+
+            self.metrics_store.update_stages({
+
+                "tracking_ms": (
+                    sum(latencies) / len(latencies)
+                )
+            })
+
+        return Gst.PadProbeReturn.OK
+
     # ==========================================
     # CUSTOM PAD PROBE
     # ==========================================
@@ -509,7 +654,7 @@ class DeepStreamPipeline:
             input_width=640,
             input_height=640,
             gpu_id=0,
-            conf_threshold=0.25
+            conf_threshold=0.1
         )
 
         try:
@@ -672,6 +817,10 @@ class DeepStreamPipeline:
         # 6. Tracking and trail metadata
         # ========================================
 
+        # Tracking latency monitoring
+        self.attach_tracking_latency_probe(tracker)
+
+        # Tracking and trail metadata
         self.attach_tracker_probe(tracker)
 
         # ========================================
@@ -1064,3 +1213,31 @@ class DeepStreamPipeline:
             "[PIPELINE] Inference resources released",
             flush=True
         )
+
+    def attach_tracking_latency_probe(self, tracker):
+
+        sink_pad = tracker.get_static_pad("sink")
+
+        src_pad = tracker.get_static_pad("src")
+
+        if sink_pad is None or src_pad is None:
+
+            raise RuntimeError(
+                "Cannot get tracker pads"
+            )
+
+        sink_pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            self.tracker_latency_start
+        )
+
+        src_pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            self.tracker_latency_end
+        )
+
+        print(
+            "[MONITORING] Tracking latency probes attached",
+            flush=True
+        )
+

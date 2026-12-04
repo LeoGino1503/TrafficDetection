@@ -14,7 +14,6 @@ gi.require_version("Gst", "1.0")
 
 from gi.repository import Gst
 
-
 class InferenceProbe:
 
     def __init__(
@@ -59,6 +58,10 @@ class InferenceProbe:
         self.probe_id = None
 
         self.probe_pad = None
+
+        self.detect_timestamps = defaultdict(deque)
+
+        self.detect_fps_window = 5.0
 
     # ========================================
     # ATTACH PROBE
@@ -590,6 +593,38 @@ class InferenceProbe:
 
         return Gst.PadProbeReturn.OK
 
+    def sum_metrics(*keys):
+
+        values = [
+            stage_metrics.get(key)
+            for key in keys
+        ]
+
+        if any(value is None for value in values):
+            return None
+
+        return sum(values)
+
+        stage_metrics.update({
+
+            "total_preprocess_ms": sum_metrics(
+                "extraction_ms",
+                "crop_ms",
+                "preprocess_ms"
+            ),
+
+            "total_inference_ms": sum_metrics(
+                "h2d_ms",
+                "gpu_inference_ms",
+                "d2h_ms"
+            ),
+
+            "total_postprocess_ms": sum_metrics(
+                "postprocess_ms",
+                "nms_ms"
+            )
+        })
+
     def publish_metrics(
         self,
         source_id,
@@ -687,6 +722,29 @@ class InferenceProbe:
                 "enabled": True
             }
 
+        now = time.monotonic()
+
+        timestamps = self.detect_timestamps[source_id]
+
+        if result.get("inference_count", 0) > 0:
+            timestamps.append(now)
+
+        cutoff = now - self.detect_fps_window
+
+        while timestamps and timestamps[0] < cutoff:
+            timestamps.popleft()
+
+        if len(timestamps) >= 2:
+            elapsed = now - timestamps[0]
+
+            detect_fps = (
+                (len(timestamps) - 1) / elapsed
+                if elapsed > 0
+                else 0.0
+            )
+        else:
+            detect_fps = 0.0
+
         self.metrics_store.update_pipeline({
 
             "processing_fps": (
@@ -703,7 +761,9 @@ class InferenceProbe:
 
             "roi_throughput": roi_throughput,
 
-            "inference_errors": self.error_count
+            "inference_errors": self.error_count,
+
+            "detect_fps": detect_fps
         })
 
         self.metrics_store.update_rois(
@@ -714,57 +774,90 @@ class InferenceProbe:
         # Aggregate latency of ROIs
         # ====================================
 
+        # ========================================
+        # Aggregate stage latency
+        # ========================================
+
         stage_metrics = {
-
             "extraction_ms": extraction_ms,
-
             "metadata_ms": metadata_ms,
-
             "total_probe_ms": total_ms,
-
             "nms_ms": result.get("nms_ms")
         }
 
-        stage_keys = {
-
-            "crop_ms": "crop_ms",
-
-            "preprocess_ms": "preprocess_ms",
-
-            "h2d_ms": "h2d_ms",
-
-            "gpu_inference_ms": "gpu_inference_ms",
-
-            "d2h_ms": "d2h_ms",
-
-            "postprocess_ms": "postprocess_ms"
-        }
+        stage_metrics["detection_latency_ms"] = (
+            result.get("total_latency_ms")
+            if result.get("inference_count", 0) > 0
+            else None
+        )
 
         roi_metrics = result.get(
             "roi_metrics",
             []
         )
 
-        for output_key, input_key in stage_keys.items():
+        stage_keys = [
+            "rectangle_ms",
+            "crop_ms",
+            "preprocess_ms",
+            "h2d_ms",
+            "gpu_inference_ms",
+            "d2h_ms",
+            "backend_total_ms",
+            "postprocess_ms"
+        ]
+
+        for key in stage_keys:
 
             values = [
-
-                metrics[input_key]
-
+                metrics.get(key)
                 for metrics in roi_metrics
-
-                if metrics.get(input_key) is not None
             ]
 
-            stage_metrics[output_key] = (
+            if any(value is None for value in values):
 
-                sum(values)
+                stage_metrics[key] = None
 
-                if values
+            else:
 
-                else 0.0 if not roi_metrics else None
+                stage_metrics[key] = sum(values)
+
+        # ========================================
+        # Group standard pipeline stages
+        # ========================================
+
+        def sum_metrics(*keys):
+
+            values = [
+                stage_metrics.get(key)
+                for key in keys
+            ]
+
+            if any(value is None for value in values):
+                return None
+
+            return sum(values)
+
+        stage_metrics.update({
+
+            "total_preprocess_ms": sum_metrics(
+                "extraction_ms",
+                "rectangle_ms",
+                "crop_ms",
+                "preprocess_ms"
+            ),
+
+            "total_inference_ms": sum_metrics(
+                "backend_total_ms"
+            ),
+
+            "total_postprocess_ms": sum_metrics(
+                "postprocess_ms",
+                "nms_ms"
             )
+        })
 
+        # Publish to MetricsStore
         self.metrics_store.update_stages(
             stage_metrics
         )

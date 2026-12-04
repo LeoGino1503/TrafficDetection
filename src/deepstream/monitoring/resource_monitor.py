@@ -112,7 +112,7 @@ class ResourceMonitor:
 
             "cpu_process_normalized_percent": (
                 process_cpu
-                / (psutil.cpu_count() or 1)
+                / (psutil.cpu_count(logical=True) or 1)
             ),
 
             # RAM
@@ -144,6 +144,21 @@ class ResourceMonitor:
 
             "gpu_encoder_percent": None
         }
+
+        try:
+            snapshot["gpu_sm_clock_mhz"] = (
+                pynvml.nvmlDeviceGetClockInfo(
+                    self.gpu_handle,
+                    pynvml.NVML_CLOCK_SM
+                )
+            )
+
+        except pynvml.NVMLError:
+            snapshot["gpu_sm_clock_mhz"] = None
+
+        snapshot["gpu_process_memory_mb"] = (
+            self.get_process_gpu_memory()
+        )
 
         utilization = self.gpu_query(
             pynvml.nvmlDeviceGetUtilizationRates
@@ -307,3 +322,32 @@ class ResourceMonitor:
         )
 
         return True
+
+    def get_process_gpu_memory(self):
+
+        try:
+
+            pid = os.getpid()
+
+            processes = (
+                pynvml.nvmlDeviceGetComputeRunningProcesses(
+                    self.gpu_handle
+                )
+            )
+
+            for process in processes:
+
+                if process.pid == pid:
+
+                    memory = process.usedGpuMemory
+
+                    if memory is None or memory == 2**64 - 1:
+                        return None
+
+                    return memory / (1024 ** 2)
+
+            return None
+
+        except pynvml.NVMLError:
+
+            return None

@@ -663,6 +663,11 @@ class OpenCVDisplay:
 
             self.last_displayed_sequence = frame_sequence
 
+        # Collect benchmark performance metrics
+        if has_frame and self.metrics_store is not None:
+
+            self.metrics_store.sample_performance()
+
         key = cv2.waitKey(1) & 0xFF
 
         if key in (ord("m"), ord("M")):
@@ -719,7 +724,7 @@ class OpenCVDisplay:
             metrics_store=metrics_store,
             x=10,
             y=10,
-            width=350,
+            width=250,
             alpha=0.65,
             font_scale=0.43,
             line_height=18

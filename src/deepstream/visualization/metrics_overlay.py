@@ -50,6 +50,8 @@ class MetricsOverlay:
 
         self.scroll_offset = 0
 
+        self.visible = True
+
     # ========================================
     # FORMAT VALUES
     # ========================================
@@ -183,29 +185,44 @@ class MetricsOverlay:
             ("STAGE LATENCY", self.CYAN, True)
         ]
 
+        # stage_names = [
+
+        #     ("Extract", "extraction_ms"),
+
+        #     ("Crop", "crop_ms"),
+
+        #     ("Preprocess", "preprocess_ms"),
+
+        #     ("H2D", "h2d_ms"),
+
+        #     ("TensorRT", "gpu_inference_ms"),
+
+        #     ("D2H", "d2h_ms"),
+
+        #     ("Postprocess", "postprocess_ms"),
+
+        #     ("Cross-ROI NMS", "nms_ms"),
+
+        #     ("Metadata", "metadata_ms"),
+
+        #     ("Tracking", "tracking_ms"),
+
+        #     ("Inference Probe", "total_probe_ms"),
+
+        #     ("E2E Latency", "e2e_latency_ms")
+        # ]
+
         stage_names = [
 
-            ("Extract", "extraction_ms"),
+            ("Preprocessing", "total_preprocess_ms"),
 
-            ("Crop", "crop_ms"),
+            ("Inference", "total_inference_ms"),
 
-            ("Preprocess", "preprocess_ms"),
-
-            ("H2D", "h2d_ms"),
-
-            ("TensorRT", "gpu_inference_ms"),
-
-            ("D2H", "d2h_ms"),
-
-            ("Postprocess", "postprocess_ms"),
-
-            ("Cross-ROI NMS", "nms_ms"),
+            ("Postprocessing", "total_postprocess_ms"),
 
             ("Metadata", "metadata_ms"),
 
             ("Tracking", "tracking_ms"),
-
-            ("Inference Probe", "total_probe_ms"),
 
             ("E2E Latency", "e2e_latency_ms")
         ]
@@ -343,7 +360,6 @@ class MetricsOverlay:
     def draw(self, frame):
 
         if not self.visible:
-
             return frame
 
         snapshot = (
@@ -419,11 +435,15 @@ class MetricsOverlay:
         # Semi-transparent background
         region = frame[y1:y2, x1:x2]
 
+        background = region.copy()
+
+        background[:] = (35, 25, 15) 
+
         cv2.addWeighted(
+            background,
+            self.alpha,
             region,
             1.0 - self.alpha,
-            region,
-            0.0,
             0,
             dst=region
         )

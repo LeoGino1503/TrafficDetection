@@ -35,11 +35,13 @@ services:
       - ./libs:/app/libs
       - ./third_party:/app/third_party
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./reports:/app/reports
 
     working_dir: /app
 
     stdin_open: true
     tty: true
+    pid: host
 
     entrypoint: ["/bin/bash", "-ec"]
 
@@ -255,6 +257,22 @@ services:
         python3 -c "import pyds; print('[CHECK] PyDS OK')"
         python3 -c "import cv2; print('[CHECK] OpenCV:', cv2.__version__)"
         python3 -c "import tensorrt as trt; print('[CHECK] TensorRT:', trt.__version__)"
+
+        echo "[READY] DeepStream environment is ready."
+
+        # ========================================
+        # Install Monitoring Dependencies
+        # ========================================
+
+        if ! python3 -c "import psutil; import pynvml" >/dev/null 2>&1; then
+            echo "[SETUP] Installing monitoring dependencies"
+
+            python3 -m pip install --no-cache-dir \
+                psutil \
+                nvidia-ml-py
+        fi
+
+        python3 -c "import psutil; import pynvml; print('[CHECK] Monitoring OK')"
 
         echo "[READY] DeepStream environment is ready."
 
