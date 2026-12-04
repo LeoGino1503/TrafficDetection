@@ -4,6 +4,8 @@ import time
 from src.core.shared_data import SharedData
 from src.capture.rtsp_reader import RTSPReader
 from src.inference.inference_factory import InferenceFactory
+from src.inference.roi import load_rois
+from src.tracking.object_tracker import ObjectTracker
 
 from src.monitor import SystemMonitor
 from src.workers.inference_worker import InferenceWorker
@@ -22,6 +24,12 @@ class PipelineManager:
         print("[PIPELINE] Initializing inference backend...")
 
         self.model = InferenceFactory.create(settings)
+        rois = load_rois()
+        roi_trackers = [
+            ObjectTracker(settings.tracking_model, device="cuda:0")
+            if settings.tracking_enabled else None
+            for roi in rois
+        ]
 
         self.camera = RTSPReader(
             settings,
@@ -32,11 +40,13 @@ class PipelineManager:
             self.shared,
             self.model,
             settings.inference_fps,
+            roi_jobs=list(zip(rois, roi_trackers, strict=True)),
         )
 
         self.draw_worker = DrawWorker(
             self.shared,
-            settings
+            settings,
+            rois=rois,
         )
 
         self.display = Display(settings)

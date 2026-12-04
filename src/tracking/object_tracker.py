@@ -40,6 +40,13 @@ class ObjectTracker:
 
         self.tracker = tracker_class(args=config)
 
+    def update_detections(self, detections, frame):
+        boxes = Boxes(
+            np.asarray(detections, dtype=np.float32).reshape(-1, 6),
+            frame.shape[:2]
+        )
+        return self.update(boxes, frame)
+
     def update(self, boxes, frame):
 
         if boxes is None:
@@ -68,7 +75,7 @@ class ObjectTracker:
                     f"bbox={track.xyxy}"
                 )
 
-        detections = self._untracked_detections(boxes)
+        detections = self._untracked_detections(tracker_input)
 
         if len(tracks) == 0:
             return detections
@@ -108,9 +115,9 @@ class ObjectTracker:
         if len(boxes) == 0:
             return []
 
-        xyxy = boxes.xyxy.cpu().numpy()
-        scores = boxes.conf.cpu().numpy()
-        classes = boxes.cls.cpu().numpy()
+        xyxy = boxes.xyxy
+        scores = boxes.conf
+        classes = boxes.cls
 
         return [
             (

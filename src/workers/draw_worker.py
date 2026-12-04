@@ -1,14 +1,18 @@
-import time
 import threading
+import time
+
+import cv2
 
 from src.visualization.drawer import Drawer
 
 
 class DrawWorker:
 
-    def __init__(self, shared, settings=None):
+    def __init__(self, shared, settings=None, rois=()):
 
         self.shared = shared
+
+        self.rois = rois
 
         self.drawer = Drawer(
             trail_enabled=(
@@ -57,6 +61,7 @@ class DrawWorker:
 
             if frame is not None and result_id != self.last_result_id:
 
+                self.draw_rois(frame)
                 frame = self.drawer.draw(
                     frame,
                     detections
@@ -71,6 +76,13 @@ class DrawWorker:
                 time.sleep(0.001)
 
         print("[DRAW] Stopped")
+
+    def draw_rois(self, frame):
+
+        for roi in self.rois:
+            cv2.polylines(
+                frame, [roi.pixel_points(frame.shape)], True, roi.color, 2, cv2.LINE_AA
+            )
 
     def stop(self):
 

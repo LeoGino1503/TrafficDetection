@@ -120,10 +120,9 @@ class Settings:
         if self.inference_fps <= 0:
             raise ValueError("INFERENCE_FPS must be greater than 0")
 
-        if self.tracking_enabled and self.backend != "tensorrt":
+        if self.tracking_enabled and self.backend not in {"onnx", "tensorrt"}:
             raise ValueError(
-                "Tracking is currently supported only with the "
-                "TensorRT backend"
+                "Tracking requires the ONNX or TensorRT backend"
             )
 
         if self.tracking_enabled and not self.tracking_model:

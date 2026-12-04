@@ -3,6 +3,7 @@ import onnxruntime as ort
 from src.inference.base import BaseInference
 from src.inference.preprocessor import Preprocessor
 from src.inference.postprocessor import Postprocessor
+from src.tracking.object_tracker import ObjectTracker
 
 
 class ONNXBackend(BaseInference):
@@ -73,9 +74,21 @@ class ONNXBackend(BaseInference):
             settings.iou
         )
 
+        self.tracker = (
+            ObjectTracker(settings.tracking_model, device="cuda:0")
+            if settings.tracking_enabled
+            else None
+        )
+
         print("[ONNX] Providers:", self.session.get_providers())
 
     def predict(self, frame):
+        detections = self.predict_detections(frame)
+        if self.tracker is None:
+            return detections
+        return self.tracker.update_detections(detections, frame)
+
+    def predict_detections(self, frame):
 
         tensor, ratio, pad_x, pad_y = (
             self.preprocessor.process(frame)

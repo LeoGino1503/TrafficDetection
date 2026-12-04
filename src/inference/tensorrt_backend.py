@@ -41,7 +41,15 @@ class TensorRTBackend(BaseInference):
         print("[TensorRT] Engine initialized")
 
     def predict(self, frame):
+        boxes = self._predict_boxes(frame)
+        if self.tracker is not None:
+            return self.tracker.update(boxes, frame)
+        return self._detections_from_boxes(boxes)
 
+    def predict_detections(self, frame):
+        return self._detections_from_boxes(self._predict_boxes(frame))
+
+    def _predict_boxes(self, frame):
         predict_options = {
             "source": frame,
             "imgsz": self.settings.imgsz,
@@ -53,18 +61,10 @@ class TensorRTBackend(BaseInference):
 
         results = self.model.predict(**predict_options)
 
-        if not results:
-            return (
-                self.tracker.update(None, frame)
-                if self.tracker is not None
-                else []
-            )
+        return results[0].boxes if results else None
 
-        boxes = results[0].boxes
-
-        if self.tracker is not None:
-            return self.tracker.update(boxes, frame)
-
+    @staticmethod
+    def _detections_from_boxes(boxes):
         if boxes is None or len(boxes) == 0:
             return []
 
