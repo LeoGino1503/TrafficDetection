@@ -3,6 +3,7 @@ import time
 import queue
 import threading
 import traceback
+from pathlib import Path
 
 import gi
 
@@ -429,6 +430,12 @@ class PipelineWorker:
 
 def main():
 
+    env_path = Path(__file__).resolve().parents[2] / ".env"
+    if env_path.is_file():
+        from dotenv import load_dotenv
+
+        load_dotenv(env_path)
+
     Gst.init(None)
 
     manager = ROIManager()
@@ -449,7 +456,8 @@ def main():
     )
 
     benchmark_report_enabled = (
-        os.getenv("BENCHMARK_REPORT_ENABLED", "1") != "0"
+        os.getenv("BENCHMARK_REPORT_ENABLED", "1").strip().lower()
+        not in {"0", "false", "no", "off"}
     )
 
     display.initialize_monitoring(

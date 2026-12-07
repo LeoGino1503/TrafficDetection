@@ -5,6 +5,10 @@ from threading import RLock
 import cv2
 import numpy as np
 
+TRAFFIC_LIGHT_CLASS_ID = 9
+TRAFFIC_LIGHT_ROI_ID = "ed2b7bc3"
+TRAFFIC_LIGHT_CONF_THRESHOLD = 0.1
+
 
 class SequentialROIInference:
 
@@ -34,6 +38,11 @@ class SequentialROIInference:
         self.nms_threshold = nms_threshold
 
         self.inference_lock = RLock()
+
+    def confidence_threshold(self, roi_id, class_id):
+        if roi_id == TRAFFIC_LIGHT_ROI_ID and class_id == TRAFFIC_LIGHT_CLASS_ID:
+            return TRAFFIC_LIGHT_CONF_THRESHOLD
+        return self.conf_threshold
 
     # ========================================
     # POLYGON -> RECTANGLE
@@ -387,14 +396,25 @@ class SequentialROIInference:
         postprocess_start = time.perf_counter()
 
         detections = []
+        traffic_light_checks = (
+            [] if roi["id"] == TRAFFIC_LIGHT_ROI_ID else None
+        )
 
         for prediction in predictions:
 
             confidence = float(
                 prediction["confidence"]
             )
+            class_id = int(prediction["class_id"])
+            checks = (
+                traffic_light_checks
+                if class_id == TRAFFIC_LIGHT_CLASS_ID
+                else None
+            )
 
-            if confidence < self.conf_threshold:
+            if confidence < self.confidence_threshold(roi["id"], class_id):
+                if checks is not None:
+                    checks.append(f"{confidence:.3f}:below_threshold")
                 continue
 
             bbox = self.remap_bbox(
@@ -404,6 +424,8 @@ class SequentialROIInference:
             )
 
             if bbox is None:
+                if checks is not None:
+                    checks.append(f"{confidence:.3f}:invalid_box")
                 continue
 
             if not self.is_inside_polygon(
@@ -412,13 +434,17 @@ class SequentialROIInference:
                 frame_width,
                 frame_height
             ):
+                if checks is not None:
+                    checks.append(f"{confidence:.3f}:outside_polygon")
                 continue
+
+            if checks is not None:
+                checks.append(f"{confidence:.3f}:accepted")
 
             detections.append({
                 "roi_id": roi["id"],
-                "class_id": int(
-                    prediction["class_id"]
-                ),
+                "tracking": roi.get("tracking", True),
+                "class_id": class_id,
                 "confidence": confidence,
                 "bbox": bbox
             })
@@ -443,6 +469,7 @@ class SequentialROIInference:
         metrics = {
 
             "roi_id": roi["id"],
+            "tracking": roi.get("tracking", True),
 
             # ROI preprocessing
             "rectangle_ms": rectangle_ms,
@@ -488,6 +515,9 @@ class SequentialROIInference:
             "crop_height": crop.shape[0]
         }
 
+        if traffic_light_checks is not None:
+            metrics["traffic_light_checks"] = traffic_light_checks
+
         return detections, metrics
 
     # ========================================
@@ -504,6 +534,11 @@ class SequentialROIInference:
         for detection in detections:
 
             class_id = detection["class_id"]
+
+            if detection["confidence"] < self.confidence_threshold(
+                detection["roi_id"], class_id
+            ):
+                continue
 
             class_groups.setdefault(
                 class_id, []
@@ -536,7 +571,7 @@ class SequentialROIInference:
             indices = cv2.dnn.NMSBoxes(
                 boxes,
                 scores,
-                self.conf_threshold,
+                0.0,  # Scores already passed the per-ROI and class thresholds.
                 self.nms_threshold
             )
 

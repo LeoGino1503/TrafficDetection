@@ -14,6 +14,8 @@ gi.require_version("Gst", "1.0")
 
 from gi.repository import Gst
 
+from src.deepstream.inference.sequential_inference import TRAFFIC_LIGHT_CLASS_ID
+
 class InferenceProbe:
 
     def __init__(
@@ -62,6 +64,60 @@ class InferenceProbe:
         self.detect_timestamps = defaultdict(deque)
 
         self.detect_fps_window = 5.0
+        self.traffic_light_diagnostic_frames = {}
+        self.detect_only_by_roi = {}
+        self.detect_only_frames = {}
+
+    def queue_detect_only(self, source_id, frame_number, result, width, height):
+        config = self.sequential_inference.roi_manager.get_scheduler_config()
+        detect_only_ids = {
+            roi["id"] for roi in config["rois"]
+            if roi.get("enabled", True) and not roi.get("tracking", True)
+        } if source_id == config["source_id"] else set()
+
+        with self.lock:
+            for key in list(self.detect_only_by_roi):
+                if key[0] == source_id and key[1] not in detect_only_ids:
+                    del self.detect_only_by_roi[key]
+
+            for roi_metrics in result["roi_metrics"]:
+                roi_id = roi_metrics["roi_id"]
+                key = (source_id, roi_id)
+                if roi_id in detect_only_ids:
+                    self.detect_only_by_roi[key] = [
+                        detection
+                        for detection in result["detections"]
+                        if detection["roi_id"] == roi_id
+                    ]
+
+            detections = [
+                detection
+                for (camera_id, _), boxes in self.detect_only_by_roi.items()
+                if camera_id == source_id
+                for detection in boxes
+            ]
+            if detections:
+                # Bound pending snapshots if a downstream element drops frames.
+                if len(self.detect_only_frames) >= 128:
+                    self.detect_only_frames.pop(next(iter(self.detect_only_frames)))
+                self.detect_only_frames[source_id, frame_number] = (
+                    detections, width, height
+                )
+
+    def attach_detect_only(self, batch_meta, frame_meta):
+        key = int(frame_meta.source_id), int(frame_meta.frame_num)
+        with self.lock:
+            pending = self.detect_only_frames.pop(key, None)
+
+        if pending is not None:
+            detections, width, height = pending
+            self.metadata_adapter.attach_detections(
+                batch_meta=batch_meta,
+                frame_meta=frame_meta,
+                result={"detections": detections},
+                frame_width=width,
+                frame_height=height
+            )
 
     # ========================================
     # ATTACH PROBE
@@ -460,15 +516,53 @@ class InferenceProbe:
 
         metadata_start = time.perf_counter()
 
+        tracking_result = {
+            "detections": [
+                detection for detection in result["detections"]
+                if detection.get("tracking", True)
+            ],
+            "inferred_roi_ids": [
+                metrics["roi_id"] for metrics in result["roi_metrics"]
+                if metrics.get("tracking", True)
+            ]
+        }
         attached_count = (
             self.metadata_adapter.attach_detections(
                 batch_meta=batch_meta,
                 frame_meta=frame_meta,
-                result=result,
+                result=tracking_result,
                 frame_width=frame_width,
                 frame_height=frame_height
             )
         )
+        self.queue_detect_only(
+            source_id, frame_number, result, frame_width, frame_height
+        )
+        attached_count += sum(
+            not detection.get("tracking", True)
+            for detection in result["detections"]
+        )
+
+        for roi_metrics in result["roi_metrics"]:
+            checks = roi_metrics.get("traffic_light_checks")
+            if checks is None:
+                continue
+
+            roi_id = roi_metrics["roi_id"]
+            before_tracker = [
+                detection["bbox"]
+                for detection in tracking_result["detections"]
+                if detection["class_id"] == TRAFFIC_LIGHT_CLASS_ID
+                and detection["roi_id"] == roi_id
+            ]
+            self.traffic_light_diagnostic_frames[source_id] = frame_number
+            print(
+                f"[TRAFFIC LIGHT] source={source_id} frame={frame_number} "
+                f"roi={roi_id} candidates={checks} "
+                f"tracking={roi_metrics.get('tracking', True)} "
+                f"before_tracker={before_tracker}",
+                flush=True
+            )
 
         metadata_ms = (
             time.perf_counter()
@@ -501,9 +595,10 @@ class InferenceProbe:
             total_ms=total_ms
         )
 
-        self.print_statistics(
-            source_id
-        )
+        # Periodic camera, latency and ROI diagnostics.
+        # self.print_statistics(
+        #     source_id
+        # )
 
     # ========================================
     # GSTREAMER PAD PROBE CALLBACK

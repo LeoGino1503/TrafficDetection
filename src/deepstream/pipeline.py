@@ -7,6 +7,8 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst, GLib
 
 from src.deepstream.probes.tracker_probe import tracker_probe
+from src.deepstream.tracker.trail_manager import TrailManager
+from src.deepstream.visualization.osd_renderer import trail_display_probe
 
 import cv2
 import numpy as np
@@ -28,7 +30,8 @@ from src.deepstream.inference.tensorrt_backend import (
 )
 
 from src.deepstream.inference.sequential_inference import (
-    SequentialROIInference
+    SequentialROIInference,
+    TRAFFIC_LIGHT_CLASS_ID
 )
 
 from src.deepstream.inference.metadata_adapter import (
@@ -82,6 +85,12 @@ class DeepStreamPipeline:
         self.tracking_timestamps = {}
 
         self.tracking_metrics_lock = RLock()
+        self.trail_manager = TrailManager(
+            min_distance=15,
+            movement_confirm_frames=2,
+            # Allow tracks to return after NvDCF's 75-frame shadow window.
+            missing_retention_frames=175
+        )
 
         self.display_fps = float(
             os.getenv("DISPLAY_FPS", "30")
@@ -593,6 +602,18 @@ class DeepStreamPipeline:
                         tracking_ms
                     )
 
+                if self.inference_probe is not None:
+                    detect_frame = (
+                        self.inference_probe.traffic_light_diagnostic_frames
+                        .get(key[0])
+                    )
+                    if detect_frame is not None and key[1] in (
+                        detect_frame, detect_frame + 1
+                    ):
+                        self.log_traffic_light_tracker_output(frame_meta)
+
+                    self.inference_probe.attach_detect_only(batch_meta, frame_meta)
+
                 frame_list = frame_list.next
 
             except StopIteration:
@@ -612,6 +633,33 @@ class DeepStreamPipeline:
 
         return Gst.PadProbeReturn.OK
 
+    def log_traffic_light_tracker_output(self, frame_meta):
+
+        boxes = []
+        obj_list = frame_meta.obj_meta_list
+        while obj_list is not None:
+            try:
+                obj = pyds.NvDsObjectMeta.cast(obj_list.data)
+                if int(obj.class_id) == TRAFFIC_LIGHT_CLASS_ID:
+                    rect = obj.rect_params
+                    boxes.append((
+                        int(obj.object_id),
+                        round(float(rect.left), 1),
+                        round(float(rect.top), 1),
+                        round(float(rect.width), 1),
+                        round(float(rect.height), 1)
+                    ))
+                obj_list = obj_list.next
+            except StopIteration:
+                break
+
+        print(
+            f"[TRAFFIC LIGHT] source={frame_meta.source_id} "
+            f"frame={frame_meta.frame_num} "
+            f"after_tracker(id,x,y,w,h)={boxes}",
+            flush=True
+        )
+
     # ==========================================
     # CUSTOM PAD PROBE
     # ==========================================
@@ -628,7 +676,7 @@ class DeepStreamPipeline:
         probe_id = src_pad.add_probe(
             Gst.PadProbeType.BUFFER,
             tracker_probe,
-            None
+            self.trail_manager
         )
 
         if not probe_id:
@@ -696,7 +744,7 @@ class DeepStreamPipeline:
                 input_width=640,
                 input_height=640,
                 conf_threshold=0.25,
-                nms_threshold=0.45
+                nms_threshold=0.5
             )
 
             # ========================================
@@ -1334,6 +1382,11 @@ class DeepStreamPipeline:
                 self.display_fps_probe_callback,
                 None
             )
+        )
+        sink_pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            trail_display_probe,
+            self.trail_manager
         )
 
         print(

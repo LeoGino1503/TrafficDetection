@@ -244,9 +244,7 @@ class MetadataAdapter:
 
         detections = result["detections"]
 
-        inferred_roi_ids = result[
-            "inferred_roi_ids"
-        ]
+        inferred_roi_ids = result.get("inferred_roi_ids")
 
         attached_count = 0
 
@@ -272,9 +270,8 @@ class MetadataAdapter:
             # Indicate whether detection was executed
             # on this camera frame.
 
-            frame_meta.bInferDone = bool(
-                inferred_roi_ids
-            )
+            if inferred_roi_ids is not None:
+                frame_meta.bInferDone = bool(inferred_roi_ids)
 
         finally:
 

@@ -1,4 +1,5 @@
 import pyds
+from gi.repository import Gst
 from src.deepstream.visualization.class_colors import (
     get_class_color
 )
@@ -14,6 +15,27 @@ TRAIL_SPLINE_MAX_SUBDIVISIONS = 16
 TRAIL_MIN_POINTS = 3
 TRAIL_MIN_TOTAL_LENGTH = 40
 
+def trail_display_probe(pad, info, trail_manager):
+    buffer = info.get_buffer()
+    if buffer is None:
+        return Gst.PadProbeReturn.OK
+
+    batch_meta = pyds.gst_buffer_get_nvds_batch_meta(hash(buffer))
+    if batch_meta is None:
+        return Gst.PadProbeReturn.OK
+
+    frames = batch_meta.frame_meta_list
+    while frames is not None:
+        try:
+            frame = pyds.NvDsFrameMeta.cast(frames.data)
+            draw_trails(frame, trail_manager, int(frame.source_id))
+            frames = frames.next
+        except StopIteration:
+            break
+
+    return Gst.PadProbeReturn.OK
+
+
 def draw_trails(frame_meta, trail_manager, source_id):
     """
     Render tracking trails using NvDsDisplayMeta.
@@ -21,23 +43,24 @@ def draw_trails(frame_meta, trail_manager, source_id):
 
     tracks = trail_manager.get_tracks(source_id)
 
-    for key, state in tracks.items():
+    for state in tracks.values():
 
-        color = get_class_color(state.class_id)
-
-        raw_points = list(state.trail_points)
-
-        if not should_draw_trail(raw_points):
+        if state.missing_frames or len(state.trail_points) < TRAIL_MIN_POINTS:
             continue
+        if state.rendered_points is None:
+            raw_points = list(state.trail_points)
+            state.rendered_points = ()
+            if should_draw_trail(raw_points):
+                state.rendered_points = tuple(
+                    (max(0, round(x)), max(0, round(y)))
+                    for x, y in smooth_trail(raw_points)
+                )
 
-        points = smooth_trail(
-            raw_points,
-            subdivisions=TRAIL_SPLINE_SUBDIVISIONS
-        )
-
+        points = state.rendered_points
         if len(points) < 2:
             continue
 
+        color = get_class_color(state.class_id)
         # NvDsDisplayMeta supports a limited number
         # of line segments per metadata object.
         for start in range(0, len(points) - 1, 15):
@@ -67,11 +90,8 @@ def draw_trails(frame_meta, trail_manager, source_id):
                     display_meta.num_lines
                 ]
 
-                line.x1 = max(0, int(round(p1[0])))
-                line.y1 = max(0, int(round(p1[1])))
-
-                line.x2 = max(0, int(round(p2[0])))
-                line.y2 = max(0, int(round(p2[1])))
+                line.x1, line.y1 = p1
+                line.x2, line.y2 = p2
 
                 line.line_width = TRAIL_LINE_WIDTH
 

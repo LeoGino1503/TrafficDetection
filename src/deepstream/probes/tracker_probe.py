@@ -1,10 +1,6 @@
 import pyds
 from gi.repository import Gst
 
-from src.deepstream.tracker.trail_manager import TrailManager
-from src.deepstream.visualization.osd_renderer import (
-    draw_trails
-)
 from src.deepstream.visualization.class_colors import (
     get_class_color
 )
@@ -15,18 +11,9 @@ from src.deepstream.visualization.label_manager import (
 
 INVALID_TRACK_ID = 0xFFFFFFFFFFFFFFFF
 
-trail_manager = TrailManager(
-    max_points=100,
-    min_distance=5,
-    max_sampling_distance=50,
-    missing_retention_frames=60,
-    outside_confirm_frames=3,
-    screen_margin=20,
-)
-
-
 def tracker_probe(pad, info, user_data):
 
+    trail_manager = user_data
     gst_buffer = info.get_buffer()
 
     if gst_buffer is None:
@@ -86,8 +73,9 @@ def tracker_probe(pad, info, user_data):
                     track_id
                 )
 
+                # Detections are filtered by ROI before tracking.
+                # Keep recording while NvDCF reports a valid ID.
                 observed_keys.add(key)
-
                 trail_manager.update(
                     source_id=source_id,
                     class_id=class_id,
@@ -157,18 +145,18 @@ def tracker_probe(pad, info, user_data):
                     0.9
                 )
 
-                # Log mỗi 30 frame để tránh spam terminal
-                if frame_num % 30 == 0:
-                    print(
-                        f"[TRACK] Source={source_id} "
-                        f"Frame={frame_num} "
-                        f"ID={track_id} "
-                        f"Class={class_id} "
-                        f"BBox=({left:.1f},{top:.1f},"
-                        f"{width:.1f},{height:.1f}) "
-                        f"BottomCenter=({x},{y})",
-                        flush=True
-                    )
+                # Per-object tracking diagnostics.
+                # if frame_num % 30 == 0:
+                #     print(
+                #         f"[TRACK] Source={source_id} "
+                #         f"Frame={frame_num} "
+                #         f"ID={track_id} "
+                #         f"Class={class_id} "
+                #         f"BBox=({left:.1f},{top:.1f},"
+                #         f"{width:.1f},{height:.1f}) "
+                #         f"BottomCenter=({x},{y})",
+                #         flush=True
+                #     )
 
             try:
                 l_obj = l_obj.next
@@ -180,12 +168,6 @@ def tracker_probe(pad, info, user_data):
             observed_keys,
             frame_num
         )
-        draw_trails(
-            frame_meta,
-            trail_manager,
-            source_id
-        )   
-
         try:
             l_frame = l_frame.next
         except StopIteration:

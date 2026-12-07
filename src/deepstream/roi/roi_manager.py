@@ -61,6 +61,7 @@ class ROIManager:
                 )
 
                 roi.setdefault("enabled", True)
+                roi.setdefault("tracking", True)
 
     def save(self):
 
@@ -117,6 +118,7 @@ class ROIManager:
             "id": uuid.uuid4().hex[:8],
             "name": f"ROI {uuid.uuid4().hex[:4]}",
             "enabled": True,
+            "tracking": True,
             "target_fps": min(
                 float(target_fps),
                 self.source_fps
