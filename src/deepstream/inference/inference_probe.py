@@ -25,7 +25,8 @@ class InferenceProbe:
         metadata_adapter,
         log_interval=5.0,
         metrics_window=10.0,
-        metrics_store=None
+        metrics_store=None,
+        evidence=None
     ):
 
         self.roi_inference = roi_inference
@@ -37,6 +38,7 @@ class InferenceProbe:
         self.metrics_window = metrics_window
 
         self.metrics_store = metrics_store
+        self.evidence = evidence
 
         self.lock = RLock()
 
@@ -632,15 +634,22 @@ class InferenceProbe:
         )
 
         # ------------------------------------
-        # 2. Sequential ROI inference
+        # 2. ROI inference
         # ------------------------------------
+
+        evidence_frame = None
+        if self.evidence is not None and gst_buffer.pts != Gst.CLOCK_TIME_NONE:
+            evidence_frame = self.evidence.new_frame(
+                source_id, frame_number, int(gst_buffer.pts), frame
+            )
 
         result = (
             self.roi_inference.process_frame(
                 source_id=source_id,
                 frame=frame,
                 frame_number=frame_number,
-                frame_time=frame_time
+                frame_time=frame_time,
+                evidence=evidence_frame
             )
         )
 
@@ -728,6 +737,11 @@ class InferenceProbe:
             metadata_ms=metadata_ms,
             total_ms=total_ms
         )
+
+        if evidence_frame is not None:
+            self.evidence.record_inference(
+                evidence_frame, result, extraction_ms, metadata_ms, attached_count
+            )
 
         # Periodic camera, latency and ROI diagnostics.
         # self.print_statistics(

@@ -6,7 +6,7 @@ from src.deepstream.visualization.class_colors import (
 from math import hypot
 import math
 
-TRAIL_LINE_WIDTH = 1
+TRAIL_LINE_WIDTH = 2
 TRAIL_SPLINE_ALPHA = 0.5
 TRAIL_SPLINE_SUBDIVISIONS = 4
 TRAIL_SPLINE_MIN_STEP = 4.0

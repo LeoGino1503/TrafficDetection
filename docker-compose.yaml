@@ -12,8 +12,6 @@ services:
       QT_X11_NO_MITSHM: "1"
       CUDA_VER: "12.2"
 
-      # Disable GIO libproxy resolver
-      GIO_USE_PROXY_RESOLVER: "0"
       NO_PROXY: "*"
       no_proxy: "*"
 
@@ -34,6 +32,7 @@ services:
       - ./third_party:/app/third_party
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - ./reports:/app/reports
+      - ./runs:/app/runs
 
     working_dir: /app
 

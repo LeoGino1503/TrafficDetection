@@ -15,3 +15,5 @@ data/roi_ab/
 *.onnx
 /deepstream-yolo26/DeepStream-Yolo/
 /reports/*.csv
+/evd/dynamic_batch/
+/evd/sequential/

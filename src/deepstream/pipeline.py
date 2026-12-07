@@ -5,7 +5,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst, GLib
 
 from src.configs.runtime import get_rtsp_url, read_config
-from src.deepstream.probes.tracker_probe import tracker_probe
+from src.deepstream.probes.tracker_probe import INVALID_TRACK_ID, tracker_probe
 from src.deepstream.tracker.trail_manager import TrailManager
 from src.deepstream.visualization.osd_renderer import trail_display_probe
 
@@ -49,9 +49,10 @@ import pyds
 
 class DeepStreamPipeline:
 
-    def __init__(self, roi_manager, config=None):
+    def __init__(self, roi_manager, config=None, evidence=None):
 
         self.config = read_config() if config is None else config
+        self.evidence = evidence
 
         Gst.init(None)
 
@@ -561,6 +562,13 @@ class DeepStreamPipeline:
                         tracking_ms
                     )
 
+                if self.evidence is not None:
+                    self.evidence.record_tracking(
+                        *key,
+                        lambda: self.collect_tracker_objects(frame_meta),
+                        tracking_ms=tracking_ms if start_time is not None else None
+                    )
+
                 if self.inference_probe is not None:
                     detect_frame = (
                         self.inference_probe.traffic_light_diagnostic_frames
@@ -589,6 +597,29 @@ class DeepStreamPipeline:
             })
 
         return Gst.PadProbeReturn.OK
+
+    @staticmethod
+    def collect_tracker_objects(frame_meta):
+        objects = []
+        node = frame_meta.obj_meta_list
+        while node is not None:
+            try:
+                obj = pyds.NvDsObjectMeta.cast(node.data)
+                rect = obj.rect_params
+                track_id = int(obj.object_id)
+                objects.append({
+                    "track_id": track_id if track_id != INVALID_TRACK_ID else None,
+                    "class_id": int(obj.class_id),
+                    "tracker_confidence": float(obj.tracker_confidence),
+                    "bbox": [
+                        float(rect.left), float(rect.top),
+                        float(rect.left + rect.width), float(rect.top + rect.height),
+                    ],
+                })
+                node = node.next
+            except StopIteration:
+                break
+        return objects
 
     def log_traffic_light_tracker_output(self, frame_meta):
 
@@ -733,7 +764,8 @@ class DeepStreamPipeline:
 
                 metrics_window=10.0,
 
-                metrics_store=self.metrics_store
+                metrics_store=self.metrics_store,
+                evidence=self.evidence
             )
 
         except Exception:
@@ -841,7 +873,7 @@ class DeepStreamPipeline:
         )
 
         print(
-            "[PIPELINE] Sequential ROI inference probe attached",
+            "[PIPELINE] ROI inference probe attached",
             flush=True
         )
 
@@ -1019,6 +1051,8 @@ class DeepStreamPipeline:
             )
 
             self.display.publish(frame)
+            if self.evidence is not None:
+                self.evidence.record_output(int(buffer.pts), frame)
 
         finally:
 
@@ -1309,6 +1343,8 @@ class DeepStreamPipeline:
         if now < self.next_display_time:
 
             self.display_dropped_frames += 1
+            if self.evidence is not None:
+                self.evidence.record_display_drop(int(gst_buffer.pts))
 
             return Gst.PadProbeReturn.DROP
 

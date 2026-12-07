@@ -33,6 +33,14 @@ Compose build `models/yolo26s_dynamic_fp32.engine` từ `models/yolo26s_dynamic.
 
 Khởi động lại tiến trình DeepStream sau khi đổi `mode`. Cấu hình từng vùng nằm trong [configs/rois.json](configs/rois.json). Mỗi ROI có `target_fps` và `priority` riêng. `bbox_hold_seconds` giữ khung hiển thị theo class sau lần phát hiện gần nhất. Cấu hình hiện giữ khung đèn giao thông (class 9) tối đa 2,2 giây trong ROI chạy detect ở 1 FPS.
 
+### Lưu minh chứng từng bước
+
+Đặt `[evidence] evidence-enabled = true` trong [configs/config.conf](configs/config.conf). Mỗi lần khởi động, DeepStream lưu một bộ minh chứng cho **1 giây video đầu tiên**, tính theo timestamp của frame tới bước suy luận. Mỗi frame có một thư mục con `frame-NNNN/` với ảnh đầu vào và ảnh của những bước thực sự chạy. Các frame không có ROI đến lịch vẫn có ảnh đầu vào và trạng thái `no_roi_due`. Frame bị giới hạn FPS hiển thị có trạng thái `fps_limit_drop`.
+
+Đặt `[display] fps = 5` để giới hạn tốc độ hiển thị. Nếu đầu vào thực sự chạy ở 5 FPS, bộ minh chứng có khoảng 5 frame. Nếu camera gửi nhanh hơn, số ảnh đầu vào có thể nhiều hơn số ảnh đầu ra. `evidence.json` ghi số lượng frame ở từng bước, mốc thời gian, ROI và batch TensorRT, detection, track ID và thời gian xử lý. Khi thoát trước khi đủ 1 giây, báo cáo đánh dấu cửa sổ chưa hoàn tất.
+
+Tùy theo `[inference] mode`, bộ minh chứng nằm trong thư mục có dấu thời gian dưới `runs/evd/dynamic_batch/` hoặc `runs/evd/sequential/`. Tạo lại container nếu container hiện tại chưa có mount `./runs:/app/runs`. Log `[EVIDENCE] Saved` in đường dẫn sau khi lưu xong.
+
 ### Kết quả benchmark DeepStream
 
 Bảng giữ nguyên số liệu trong báo cáo ngày 07/12/2026. Mỗi ô ghi **trung bình / lớn nhất**. [Tải CSV gốc](reports/report_Compare_DeepStream_Normal_2612071117.csv)

@@ -285,7 +285,7 @@ class SequentialROIInference:
     # PREPARE ONE ROI
     # ========================================
 
-    def prepare_roi(self, frame, roi):
+    def prepare_roi(self, frame, roi, evidence=None):
 
         frame_height, frame_width = frame.shape[:2]
 
@@ -374,7 +374,7 @@ class SequentialROIInference:
             }
         min_confidence = min([self.conf_threshold, *class_thresholds.values()])
 
-        return PreparedROI(
+        prepared = PreparedROI(
             roi=roi,
             tensor=tensor,
             rectangle=rectangle,
@@ -394,7 +394,11 @@ class SequentialROIInference:
             }
         )
 
-    def finish_roi(self, frame, prepared, predictions, backend_metrics, inference_ms):
+        if evidence is not None:
+            evidence.add_roi(prepared, crop, image)
+        return prepared
+
+    def finish_roi(self, frame, prepared, predictions, backend_metrics, inference_ms, evidence=None):
         roi = prepared.roi
         frame_height, frame_width = frame.shape[:2]
 
@@ -473,11 +477,13 @@ class SequentialROIInference:
         if traffic_light_checks is not None:
             metrics["traffic_light_checks"] = traffic_light_checks
 
+        if evidence is not None:
+            evidence.add_predictions(roi["id"], predictions, detections)
         return detections, metrics
 
-    def infer_roi(self, frame, roi):
+    def infer_roi(self, frame, roi, evidence=None):
         start_time = time.perf_counter()
-        prepared = self.prepare_roi(frame, roi)
+        prepared = self.prepare_roi(frame, roi, evidence)
         infer_start = time.perf_counter()
 
         with self.inference_lock:
@@ -488,15 +494,15 @@ class SequentialROIInference:
 
         inference_ms = (time.perf_counter() - infer_start) * 1000
         detections, metrics = self.finish_roi(
-            frame, prepared, predictions, backend_metrics, inference_ms
+            frame, prepared, predictions, backend_metrics, inference_ms, evidence
         )
         metrics["batch_size"] = 1
         metrics["total_ms"] = (time.perf_counter() - start_time) * 1000
         return detections, metrics
 
-    def infer_rois(self, frame, rois):
+    def infer_rois(self, frame, rois, evidence=None):
         for roi in rois:
-            detections, metrics = self.infer_roi(frame, roi)
+            detections, metrics = self.infer_roi(frame, roi, evidence)
             yield roi["id"], detections, metrics
 
     # ========================================
@@ -571,7 +577,8 @@ class SequentialROIInference:
         source_id,
         frame,
         frame_number,
-        frame_time=None
+        frame_time=None,
+        evidence=None
     ):
 
         if frame_time is None:
@@ -610,7 +617,7 @@ class SequentialROIInference:
                 if roi is not None and roi.get("enabled", True):
                     rois.append(roi)
 
-        for roi_id, detections, metrics in self.infer_rois(frame, rois):
+        for roi_id, detections, metrics in self.infer_rois(frame, rois, evidence):
             all_detections.extend(detections)
             roi_metrics.append(metrics)
             inferred_roi_ids.append(roi_id)

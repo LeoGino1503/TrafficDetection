@@ -22,6 +22,8 @@ from src.deepstream.monitoring.resource_monitor import (
     ResourceMonitor
 )
 
+from src.deepstream.monitoring.evidence import EvidenceRecorder
+
 from src.deepstream.monitoring.metrics_store import (
     MetricsStore
 )
@@ -32,9 +34,10 @@ from src.deepstream.monitoring.benchmark_report import (
 
 class PipelineWorker:
 
-    def __init__(self, manager, display, config=None):
+    def __init__(self, manager, display, config=None, evidence=None):
 
         self.config = config
+        self.evidence = evidence
 
         self.manager = manager
         self.display = display
@@ -71,7 +74,8 @@ class PipelineWorker:
 
         self.app = DeepStreamPipeline(
             roi_manager=self.manager,
-            config=self.config
+            config=self.config,
+            evidence=self.evidence
         )
 
         self.app.display = self.display
@@ -462,11 +466,15 @@ def main():
         resource_monitor=resource_monitor
     )
 
-    worker = PipelineWorker(
-        manager,
-        display,
-        config
-    )
+    evidence = None
+    if config.getboolean("evidence", "evidence-enabled", fallback=False):
+        evidence = EvidenceRecorder(
+            PROJECT_ROOT / "runs" / "evd",
+            config.get("inference", "mode", fallback="sequential").strip().lower(),
+            config.getfloat("display", "fps", fallback=30),
+        )
+
+    worker = PipelineWorker(manager, display, config, evidence)
 
     display.is_applying = True
 
@@ -571,6 +579,9 @@ def main():
                     worker.shutdown()
 
                 finally:
+
+                    if evidence is not None:
+                        evidence.close()
 
                     display.close()
 

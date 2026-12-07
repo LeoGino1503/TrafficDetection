@@ -6,11 +6,11 @@ from src.deepstream.inference.sequential_inference import SequentialROIInference
 
 
 class DynamicBatchROIInference(SequentialROIInference):
-    def infer_rois(self, frame, rois):
+    def infer_rois(self, frame, rois, evidence=None):
         max_batch_size = self.inference_backend.max_batch_size
         for start in range(0, len(rois), max_batch_size):
             batch = [
-                self.prepare_roi(frame, roi)
+                self.prepare_roi(frame, roi, evidence)
                 for roi in rois[start:start + max_batch_size]
             ]
 
@@ -37,7 +37,7 @@ class DynamicBatchROIInference(SequentialROIInference):
             }
             for item, output in zip(batch, predictions):
                 detections, metrics = self.finish_roi(
-                    frame, item, output, per_roi_metrics, inference_ms
+                    frame, item, output, per_roi_metrics, inference_ms, evidence
                 )
                 metrics["batch_size"] = len(batch)
                 metrics["total_ms"] = sum(
