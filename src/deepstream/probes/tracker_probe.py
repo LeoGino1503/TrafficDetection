@@ -2,7 +2,7 @@ import pyds
 from gi.repository import Gst
 
 from src.deepstream.visualization.class_colors import (
-    get_class_color
+    style_tracked_box
 )
 
 from src.deepstream.visualization.label_manager import (
@@ -13,7 +13,7 @@ INVALID_TRACK_ID = 0xFFFFFFFFFFFFFFFF
 
 def tracker_probe(pad, info, user_data):
 
-    trail_manager = user_data
+    trail_manager, inference_probe = user_data
     gst_buffer = info.get_buffer()
 
     if gst_buffer is None:
@@ -84,66 +84,7 @@ def tracker_probe(pad, info, user_data):
                     frame_num=frame_num,
                 )
 
-                # Hiển thị Tracking ID
-                                # ==============================
-                # Class information
-                # ==============================
-
-                class_name = get_class_name(class_id)
-                color = get_class_color(class_id)
-
-                confidence = float(obj_meta.confidence)
-
-                if confidence >= 0.0:
-                    conf_text = f"{confidence * 100:.1f}%"
-                else:
-                    conf_text = "N/A"
-
-                # ==============================
-                # Bounding Box
-                # ==============================
-
-                rect.border_width = 3
-                rect.has_bg_color = 0
-
-                rect.border_color.set(*color)
-
-                # ==============================
-                # Object Label
-                # ==============================
-
-                text = obj_meta.text_params
-
-                text.display_text = (
-                    f"ID: {track_id} | "
-                    f"{class_name} | "
-                    f"{conf_text}"
-                )
-
-                text.x_offset = max(0, int(rect.left))
-
-                text.y_offset = max(
-                    0,
-                    int(rect.top) - 22
-                )
-
-                # Font
-                text.font_params.font_name = "Sans"
-                text.font_params.font_size = 14
-
-                text.font_params.font_color.set(
-                    1.0, 1.0, 1.0, 1.0
-                )
-
-                # Background
-                text.set_bg_clr = 1
-
-                text.text_bg_clr.set(
-                    color[0] * 0.35,
-                    color[1] * 0.35,
-                    color[2] * 0.35,
-                    0.9
-                )
+                style_tracked_box(obj_meta, get_class_name(class_id), track_id)
 
                 # Per-object tracking diagnostics.
                 # if frame_num % 30 == 0:
@@ -168,6 +109,8 @@ def tracker_probe(pad, info, user_data):
             observed_keys,
             frame_num
         )
+        inference_probe.attach_display_detections(batch_meta, frame_meta)
+
         try:
             l_frame = l_frame.next
         except StopIteration:

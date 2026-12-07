@@ -5,10 +5,8 @@ services:
 
     network_mode: host
 
-    env_file:
-      - .env
-
     environment:
+      RTSP_URL: ${RTSP_URL:-}
       DISPLAY: ${DISPLAY}
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video,graphics,display"
       QT_X11_NO_MITSHM: "1"
@@ -50,12 +48,8 @@ services:
         REPO=/app/third_party/DeepStream-Yolo
         LIB=/app/libs/libnvdsinfer_custom_impl_Yolo.so
 
-        ONNX=/app/models/yolo26n.onnx
-        ENGINE=/app/models/yolo26n_b1_gpu0_fp32.engine
-
-        # Dynamic model
-        DYNAMIC_ONNX=/app/models/yolo26n_dynamic.onnx
-        DYNAMIC_ENGINE=/app/models/yolo26n_dynamic_fp32.engine
+        ONNX=/app/models/yolo26s_dynamic.onnx
+        ENGINE=/app/models/yolo26s_dynamic_fp32.engine
 
         TRTEXEC=/usr/src/tensorrt/bin/trtexec
 
@@ -139,11 +133,16 @@ services:
         # ========================================
 
         if [ ! -s "$$ENGINE" ] || [ "$$ONNX" -nt "$$ENGINE" ]; then
-            echo "[BUILD] Building TensorRT FP32 Engine..."
+            echo "[BUILD] Building YOLO26s dynamic TensorRT FP32 engine..."
 
             "$$TRTEXEC" \
                 --onnx="$$ONNX" \
                 --saveEngine="$$ENGINE.tmp" \
+                --minShapes=input:1x3x320x320 \
+                --optShapes=input:3x3x640x640 \
+                --maxShapes=input:4x3x960x960 \
+                --noTF32 \
+                --memPoolSize=workspace:2048 \
                 --skipInference
 
             mv "$$ENGINE.tmp" "$$ENGINE"
@@ -151,37 +150,6 @@ services:
             echo "[BUILD] TensorRT Engine built successfully."
         else
             echo "[BUILD] TensorRT Engine already exists."
-        fi
-
-        # ========================================
-        # 6.2. Build Dynamic TensorRT Engine
-        # ========================================
-
-        if [ -s "$$DYNAMIC_ONNX" ]; then
-
-            if [ ! -s "$$DYNAMIC_ENGINE" ] || \
-              [ "$$DYNAMIC_ONNX" -nt "$$DYNAMIC_ENGINE" ]; then
-
-                echo "[BUILD] Building Dynamic TensorRT FP32 Engine..."
-
-                "$$TRTEXEC" \
-                    --onnx="$$DYNAMIC_ONNX" \
-                    --saveEngine="$$DYNAMIC_ENGINE.tmp" \
-                    --minShapes=input:1x3x320x320 \
-                    --optShapes=input:3x3x640x640 \
-                    --maxShapes=input:4x3x960x960 \
-                    --skipInference
-
-                mv "$$DYNAMIC_ENGINE.tmp" "$$DYNAMIC_ENGINE"
-
-                echo "[BUILD] Dynamic Engine built successfully."
-
-            else
-                echo "[BUILD] Dynamic Engine already exists."
-            fi
-
-        else
-            echo "[WARNING] Dynamic ONNX not found. Skipping."
         fi
 
         # ========================================

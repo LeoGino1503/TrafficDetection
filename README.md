@@ -4,26 +4,16 @@ Dự án Python đọc hình ảnh từ camera RTSP hoặc video MP4, chạy YOL
 
 ## Chạy nhận diện YOLO26 với DeepStream
 
-Service `deepstream` chạy trên máy Linux x86_64 có GPU NVIDIA, driver và NVIDIA Container Toolkit. Pipeline giải mã video bằng CPU, chạy YOLO26 FP32 qua TensorRT, rồi vẽ nhãn và hộp phát hiện. Khi bật ghi video, pipeline mã hóa H.264 bằng CPU và lưu MP4. [Thông tin môi trường DeepStream 6.4](https://docs.nvidia.com/metropolis/deepstream/DeepStream_6.4_Release_Notes.pdf)
+Service `deepstream` chạy trên máy Linux x86_64 có GPU NVIDIA, driver và NVIDIA Container Toolkit. Pipeline Python nhận RTSP, chạy YOLO26 FP32 qua TensorRT và hiển thị kết quả bằng OpenCV. [Thông tin môi trường DeepStream 6.4](https://docs.nvidia.com/metropolis/deepstream/DeepStream_6.4_Release_Notes.pdf)
 
-Đặt video trong `data/video/`. Compose ánh xạ thư mục này thành `/videos` trong container. Lệnh sau chạy video mẫu hiện có và ghi kết quả vào `data/video/detected.mp4`.
-
-```bash
-DEEPSTREAM_INPUT=/videos/rtsp_20261127_133309.mp4 \
-DEEPSTREAM_OUTPUT=/videos/detected.mp4 \
-docker compose up --build --exit-code-from deepstream deepstream
-```
-
-Với camera, đặt `RTSP_URL` và `RTSP_TRANSPORT=tcp` (hoặc `udp`) trong `.env`, sau đó chạy:
+Đặt URL camera trong `.env` bằng khóa `RTSP_URL`. Chỉnh các thiết lập ứng dụng trong `configs/config.conf`, rồi chạy:
 
 ```bash
-DEEPSTREAM_SOURCE=rtsp DEEPSTREAM_OUTPUT=/videos/camera_yolo26.mp4 \
-docker compose up --build --exit-code-from deepstream deepstream
+docker compose up -d deepstream
+docker compose exec deepstream python3 -m src.deepstream.main
 ```
 
-Dừng bằng Ctrl+C để pipeline hoàn tất tệp MP4. Đặt `DEEPSTREAM_OUTPUT=` để chạy headless, bỏ qua ghi video. Chọn tên đầu ra mới cho mỗi lần ghi.
-
-Pipeline ưu tiên engine `engines/yolo26n_fp32_opset17_1070ti.engine`. Khi cần build engine, DeepStream dùng `models/yolo26-opset17/yolo26n.onnx` với đầu ra FP32 `output0` dạng `[1, 300, 6]`. Trên GPU hoặc phiên bản TensorRT khác, chuyển engine cũ ra khỏi thư mục `engines/` để DeepStream build lại từ ONNX. Thư mục `engines/` cần quyền ghi khi build engine mới.
+Pipeline Python DeepStream dùng `models/yolo26s_dynamic_fp32.engine`. Compose build engine từ `models/yolo26s_dynamic.onnx` khi thiếu engine hoặc ONNX mới hơn. Profile FP32 hỗ trợ batch 1–4 với chiều cao và chiều rộng từ 320 đến 960, theo bội số của 32. Mục `[inference]` trong `configs/config.conf` chọn chế độ khi khởi động DeepStream. Đặt `mode = sequential` để xử lý từng ROI với batch 1, hoặc `mode = dynamic_batch` để gom các ROI đến lịch trên cùng một khung hình. Chế độ batch tự chia lượt chạy theo giới hạn engine, chạy ngay cả khi batch chưa đủ và trả kết quả về từng ROI. Khởi động lại tiến trình DeepStream sau khi đổi chế độ.
 
 Điểm vào của ứng dụng là [main.py](main.py). Tài liệu này mô tả luồng `main.py → src/` theo mã nguồn hiện có. File `main copy.py` là một bản triển khai riêng và không được `main.py` gọi.
 
@@ -31,7 +21,7 @@ Pipeline ưu tiên engine `engines/yolo26n_fp32_opset17_1070ti.engine`. Khi cầ
 
 ```mermaid
 flowchart TD
-    ENV[".env + biến môi trường"] --> SETTINGS["Settings: đọc và kiểm tra cấu hình"]
+    ENV["configs/config.conf + RTSP_URL"] --> SETTINGS["Settings: đọc và kiểm tra cấu hình"]
     SETTINGS --> PM["PipelineManager: khởi tạo và điều phối"]
     PM --> FACTORY["InferenceFactory"]
     FACTORY --> MODEL["ONNX / OpenVINO / TensorRT"]
@@ -59,7 +49,7 @@ flowchart TD
 ├── .env.example                    # Cấu hình mẫu để tạo .env
 ├── requirements.txt                # Thư viện Python
 ├── src/
-│   ├── configs/settings.py         # Đọc .env, tạo Settings, validate
+│   ├── configs/settings.py         # Đọc config.conf, tạo Settings, validate
 │   ├── pipeline/pipeline_manager.py# Tạo thành phần, start/stop các luồng
 │   ├── core/shared_data.py         # Bộ nhớ dùng chung và khóa đồng bộ
 │   ├── capture/
@@ -91,7 +81,7 @@ flowchart TD
 
 ## 3. Vòng đời ứng dụng
 
-1. `main()` tạo `Settings`. Lớp này đọc `.env` ở thư mục gốc, ghép đường dẫn model và kiểm tra backend, file model, nguồn video, FPS cùng các tùy chọn tracking. Biến môi trường đã tồn tại được ưu tiên hơn giá trị trong `.env` theo cách gọi `load_dotenv()` hiện tại.
+1. `main()` tạo `Settings`. Lớp này đọc `configs/config.conf`, ghép đường dẫn model và kiểm tra backend, nguồn video, FPS cùng các tùy chọn tracking. `RTSP_URL` lấy từ môi trường hoặc `.env`, ưu tiên môi trường.
 2. `PipelineManager` tạo `SharedData`, model qua `InferenceFactory`, reader, worker, display và monitor. Model được khởi tạo trước khi các luồng xử lý bắt đầu.
 3. Nếu `MP4_ENABLED=true`, pipeline chọn `MP4Reader`, kể cả khi RTSP cũng được bật. Nếu MP4 tắt, nguồn hợp lệ còn lại là RTSP.
 4. `start()` chạy các luồng monitor, capture, inference và draw. `Display.run()` chạy ngay trên main thread.
@@ -113,7 +103,7 @@ Các trường quan trọng trong [SharedData](src/core/shared_data.py):
 
 **Đầu vào là một ô chứa frame mới nhất, không phải hàng đợi toàn bộ video.** Capture liên tục ghi đè `shared.frame`. Inference chỉ lấy một frame khi đến lượt xử lý và `frame_id` khác lần trước, rồi sao chép ảnh để chạy model ngoài vùng khóa. Khi camera nhanh hơn model, các frame ở giữa có thể bị bỏ qua để hạn chế tích lũy độ trễ.
 
-Ví dụ: camera phát 25 FPS, `INFERENCE_FPS=5`, `DISPLAY_FPS=30`. Khi đủ năng lực xử lý, model chạy khoảng 5 lần/giây và bỏ qua nhiều frame nguồn. Display có thể làm mới cửa sổ khoảng 30 lần/giây, nhưng thường lặp lại cùng một ảnh đã vẽ. Nó ưu tiên `drawn_frame`; chỉ dùng frame đầu vào khi chưa có ảnh đã vẽ. Việc tăng `DISPLAY_FPS` vì vậy không tạo thêm kết quả nhận diện hoặc nội suy chuyển động.
+Ví dụ: camera phát 25 FPS, `[detection] fps = 5` và `[display] fps = 30`. Khi đủ năng lực xử lý, model chạy khoảng 5 lần/giây và bỏ qua nhiều frame nguồn. Display có thể làm mới cửa sổ khoảng 30 lần/giây, nhưng thường lặp lại cùng một ảnh đã vẽ. Nó ưu tiên `drawn_frame`; chỉ dùng frame đầu vào khi chưa có ảnh đã vẽ. Việc tăng `[display] fps` vì vậy không tạo thêm kết quả nhận diện hoặc nội suy chuyển động.
 
 `INFERENCE_FPS` là giới hạn tốc độ bắt đầu suy luận. Nếu mỗi lần `predict()` tốn 300 ms thì đặt 10 FPS vẫn không giúp đạt 10 lần/giây. `inference_ms` bao gồm tiền xử lý, model, hậu xử lý và tracking nằm trong `predict()`; không bao gồm vẽ hay hiển thị.
 
@@ -130,7 +120,7 @@ Ví dụ: camera phát 25 FPS, `INFERENCE_FPS=5`, `DISPLAY_FPS=30`. Khi đủ n�
 
 ### MP4Reader
 
-- Đọc theo FPS khai báo của video; nếu FPS không hợp lệ thì dùng `DISPLAY_FPS`. Sau mỗi frame có `sleep(1/fps)`, nên thời gian xử lý cộng thêm có thể khiến phát chậm hơn FPS danh nghĩa.
+- Đọc theo FPS khai báo của video; nếu FPS không hợp lệ thì dùng `[display] fps`. Sau mỗi frame có `sleep(1/fps)`, nên thời gian xử lý cộng thêm có thể khiến phát chậm hơn FPS danh nghĩa.
 - Vẫn dùng cơ chế lấy frame mới nhất, nên MP4 trong pipeline chính cũng có thể bỏ qua frame khi suy luận chậm. Đây không phải chế độ phân tích tuần tự mọi frame.
 - Đọc hết file sẽ đặt `running=False`; không tự lặp lại video và không có bước chờ xử lý hết các frame cuối.
 - Nếu cấu hình `MP4_OUTPUT_PATH`, reader tạo writer `mp4v` theo FPS và kích thước video nguồn. Mỗi lần đọc, nó ghi `drawn_frame` mới nhất đang có; khi chưa có thì ghi ảnh gốc. Vì capture và inference chạy độc lập, ảnh ghi có thể lặp hoặc trễ so với frame vừa đọc, không bảo đảm detection khớp từng frame nguồn.
@@ -279,76 +269,35 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Nếu chưa có `.env`, sao chép `.env.example` thành `.env`, rồi điền nguồn video và model. Không chạy lệnh sao chép đè lên `.env` đang sử dụng.
+Nếu dùng camera, đặt `RTSP_URL` trong `.env`. Chỉnh các mục tương ứng trong [configs/config.conf](configs/config.conf). Ví dụ với ONNX DirectML trên Windows:
 
-`requirements.txt` cài ONNX Runtime DirectML trên Windows và ONNX Runtime CUDA trên Linux. Trên Linux, nếu `.env` đang đặt `ONNX_PROVIDER=directml`, đổi thành `ONNX_PROVIDER=auto` hoặc `ONNX_PROVIDER=cuda`. Backend ONNX CUDA dùng thư viện CUDA 12 và cuDNN 9 từ bản PyTorch CUDA tương thích. TensorRT cần runtime tương ứng. Một số gói, trong đó có Ultralytics, chưa khóa phiên bản nên cần lưu ý khả năng tương thích với các API nội bộ mà tracker tùy biến sử dụng.
+```ini
+[rtsp]
+enabled = true
+transport = tcp
 
-Ví dụ cấu hình RTSP với ONNX DirectML:
+[mp4]
+enabled = false
 
-```dotenv
-RTSP_ENABLED=true
-RTSP_URL=rtsp://username:password@camera-host:554/stream
-RTSP_TRANSPORT=tcp
-MP4_ENABLED=false
-
-MODEL_FOLDER=models
-INFERENCE_BACKEND=onnx
-MODEL_NAME=yolo26n.onnx
-ONNX_PROVIDER=directml
-IMGSZ=640
-CONF=0.35
-IOU=0.45
-
-INFERENCE_FPS=5
-DISPLAY_FPS=5
-TRACKING_ENABLED=True
-TRACKING_MODEL=customtrack.yaml
-PYRLK=True
-TRACKING_TRAIL_ENABLED=True
+[model]
+folder = models
+backend = onnx
+name = yolo26n.onnx
+onnx-provider = directml
 ```
 
-Để chạy video có sẵn, thay phần nguồn bằng:
+Trên Linux, đặt `onnx-provider = auto` hoặc `cuda`. Để dùng OpenVINO, chọn `backend = openvino` và tên model `.xml`. Để dùng TensorRT, chọn `backend = tensorrt` và tên model `.engine`.
 
-```dotenv
-MP4_ENABLED=true
-MP4_PATH=data/video/input.mp4
-MP4_OUTPUT_PATH=data/video/output.mp4
+Để chạy video có sẵn với `main.py`, chỉnh mục `[mp4]`:
+
+```ini
+[mp4]
+enabled = true
+path = data/video/input.mp4
+output-path = data/video/output.mp4
 ```
 
-`MP4_PATH` và `MP4_OUTPUT_PATH` tương đối được quy về thư mục gốc dự án. `MODEL_FOLDER` tương đối được hiểu theo thư mục chạy lệnh. Để không ghi video kết quả, bỏ giá trị `MP4_OUTPUT_PATH`.
-
-Đổi backend bằng cách chỉnh đồng thời backend và tên model:
-
-```dotenv
-# OpenVINO CPU
-INFERENCE_BACKEND=openvino
-MODEL_NAME=yolo26n_openvino_model/yolo26n.xml
-CPU_THREADS=4
-
-# Hoặc TensorRT GPU: dùng hai dòng dưới thay cho hai dòng backend/model trên
-# INFERENCE_BACKEND=tensorrt
-# MODEL_NAME=your_model.engine
-```
-
-`MODEL_FORMAT` xuất hiện trong `.env.example` nhưng không được `Settings` đọc; backend và phần mở rộng `MODEL_NAME` mới quyết định cách nạp model. Cả ONNX, OpenVINO và TensorRT đều hỗ trợ tracking.
-
-Các thiết lập trail dưới đây dùng giá trị từ `.env.example`, có thể khác mặc định khi không khai báo biến:
-
-| Biến                                          | Giá trị mẫu | Ý nghĩa                                                       |
-| ---------------------------------------------- | -------------- | --------------------------------------------------------------- |
-| `TRACKING_TRAIL_ENABLED`                     | `True`       | Bật vẽ đường di chuyển                                    |
-| `TRACKING_TRAIL_THICKNESS`                   | `2`          | Độ dày đường, pixel                                       |
-| `TRACKING_TRAIL_MAX_POINTS`                  | `200`        | Số điểm tối đa mỗi đoạn trail                           |
-| `TRACKING_TRAIL_MIN_POINT_DISTANCE`          | `5`          | Ngưỡng lấy mẫu điểm tối thiểu, pixel                    |
-| `TRACKING_TRAIL_ADAPTIVE_SAMPLING`           | `True`       | Điều chỉnh lấy mẫu theo chuyển động                     |
-| `TRACKING_TRAIL_MAX_SAMPLING_DISTANCE`       | `30`         | Tham số giới hạn khoảng lấy mẫu/nội suy                  |
-| `TRACKING_TRAIL_SCREEN_MARGIN`               | `20`         | Biên ngoài ảnh để xét thoát                              |
-| `TRACKING_TRAIL_OUTSIDE_CONFIRM_FRAMES`      | `3`          | Số update xác nhận ra khỏi ảnh                             |
-| `TRACKING_TRAIL_LOST_RETENTION_FRAMES`       | `3`          | Số kết quả liên tiếp thiếu ID trước khi dọn trail      |
-| `TRACKING_TRAIL_CLASS_CHANGE_CONFIRM_FRAMES` | `3`          | Số quan sát class mới liên tiếp để xác nhận            |
-| `TRACKING_TRAIL_ALLOW_CLASS_CHANGE`          | `False`      | Có giữ đoạn cũ riêng khi xác nhận class mới hay không |
-
-`TRACKING_TRAIL_LENGTH` là tùy chọn tương thích cũ: khi không có `TRACKING_TRAIL_MAX_POINTS`, nó được dùng làm giới hạn điểm. Nên đọc [Settings](src/configs/settings.py) để xem chính xác giá trị mặc định và điều kiện validate.
+Đường dẫn MP4 tương đối được tính từ thư mục gốc dự án. Đường dẫn thư mục model tương đối được tính từ thư mục chạy lệnh. Để bỏ qua ghi video, để trống `output-path`. Các tùy chọn vẽ đường di chuyển nằm trong `[tracking.trail]`.
 
 Khởi động:
 
@@ -364,7 +313,7 @@ Overlay hiện dùng nhãn `CUDA GPU` cho mọi ONNX và nhãn `RTSP` cho trạn
 
 | File                                                    | Công dụng                                                                                                                                        |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [tools/record_rtsp_video.py](tools/record_rtsp_video.py) | Ghi RTSP qua FFmpeg CLI, transport TCP, FPS lấy từ `DISPLAY_FPS`; mặc định lưu `data/video/`                                             |
+| [tools/record_rtsp_video.py](tools/record_rtsp_video.py) | Ghi RTSP qua FFmpeg CLI, transport TCP, FPS lấy từ `[display] fps`; mặc định lưu `data/video/`                                             |
 | [tools/test_trackers.py](tools/test_trackers.py)         | Chạy so sánh các YAML tracker trên video, xuất lưới tối đa 3×3 hoặc từng video, kèm tổng hợp JSON/CSV trong `data/tracker_tests/` |
 | [tools/profile_pipeline.py](tools/profile_pipeline.py)   | Đo OpenVINO trên video local: lấy frame, tiền xử lý, inference, hậu xử lý, tracking và vẽ; có warmup và thống kê latency            |
 | [tools/export_openvino.py](tools/export_openvino.py)     | Export `models/yolo26n.pt` sang OpenVINO, hiện đặt `imgsz=320`, `half=False`                                                              |
@@ -400,23 +349,24 @@ Hai model hiện có trong dự án khác nhau về input:
 
 | Model | Input trong file | Hành vi |
 | --- | --- | --- |
-| `models/yolo26n.onnx` | `[batch, 3, height, width]`, có trục động | Với `.env` hiện tại `IMGSZ=640`, backend chuẩn bị input `640×640` |
-| `models/yolo26n_openvino_model/yolo26n.xml` | `[1, 3, 320, 320]`, cố định | Vẫn nhận `320×320` khi `.env` đặt `IMGSZ=640`; muốn input lớn hơn cần model phù hợp |
+| `models/yolo26n.onnx` | `[batch, 3, height, width]`, có trục động | Với `[detection] image-size = 640`, backend chuẩn bị input `640×640` |
+| `models/yolo26n_openvino_model/yolo26n.xml` | `[1, 3, 320, 320]`, cố định | Vẫn nhận `320×320` khi `[detection] image-size = 640`; muốn input lớn hơn cần model phù hợp |
 
-ONNX in kích thước tensor thực sự dùng vào log `[ONNX] Input`; OpenVINO in `input=...`. Không thể suy ra kích thước input chỉ từ tên model hoặc giá trị `.env`.
+ONNX in kích thước tensor thực sự dùng vào log `[ONNX] Input`; OpenVINO in `input=...`. Không thể suy ra kích thước input chỉ từ tên model hoặc giá trị `image-size`.
 
 ### Bật crop trong ứng dụng
 
 [InferenceROI](src/inference/roi.py) cắt hình chữ nhật **trước khi resize vào detector**. Nó dùng tọa độ chuẩn hóa theo ảnh gốc, với góc trái trên `(0, 0)` và góc phải dưới `(1, 1)`:
 
-```dotenv
-ROI_ENABLED=true
+```ini
+[roi]
+enabled = true
 # Ví dụ minh họa: trái 0%, trên 33%, phải 90%, dưới 100%.
 # Chọn lại theo camera thực tế, giữ cả đoạn đường có xe ở xa.
-ROI_BOX=0,0.33,0.9,1
+box = 0,0.33,0.9,1
 ```
 
-Điều kiện hợp lệ là `0 <= x1 < x2 <= 1` và `0 <= y1 < y2 <= 1`. Mặc định `ROI_ENABLED=false`, `ROI_BOX=0,0,1,1`, nên ứng dụng tiếp tục nhận diện toàn khung cho tới khi được cấu hình.
+Điều kiện hợp lệ là `0 <= x1 < x2 <= 1` và `0 <= y1 < y2 <= 1`. Mặc định `enabled = false` và `box = 0,0,1,1`, nên ứng dụng tiếp tục nhận diện toàn khung cho tới khi được cấu hình.
 
 Detection từ crop được cộng offset về ảnh gốc **trước tracking** trên cả ONNX, OpenVINO và TensorRT. Tracker, ReID, PyrLK và ảnh xám trung gian vẫn làm việc trong hệ tọa độ ảnh gốc; display và MP4 tiếp tục hiển thị toàn khung. Vùng ngoài ROI không được detector quan sát, nên các đối tượng rời ROI sẽ mất detection dù vẫn còn trong ảnh. Bộ đếm trail vẫn tuân theo các quy tắc mất dấu đã mô tả ở trên.
 
@@ -430,13 +380,13 @@ Chọn vùng đường bằng chuột trên frame đầu, bao trọn phần đư
 .\.venv\Scripts\python.exe tools/compare_roi.py data/video/rtsp_20261127_133309.mp4 --select-roi --stride 5 --max-frames 150
 ```
 
-Tool in `ROI_BOX=...` để sao chép vào `.env`. Nó chỉ thay biến môi trường trong tiến trình A/B, không sửa file `.env` và không tự bật crop cho ứng dụng chính. Có thể truyền tọa độ trực tiếp để lặp lại thí nghiệm:
+Tool in `ROI_BOX=...`. Dùng tọa độ đó cho khóa `box` trong mục `[roi]` để áp dụng vào ứng dụng chính. Có thể truyền tọa độ trực tiếp để lặp lại thí nghiệm:
 
 ```powershell
 .\.venv\Scripts\python.exe tools/compare_roi.py data/video/rtsp_20261127_133309.mp4 --roi 0 0.33 0.9 1 --stride 5 --max-frames 150
 ```
 
-Nếu không truyền `--roi`/`--select-roi`, tool đọc `ROI_BOX` đã cấu hình. Nó từ chối ROI toàn khung để tránh tạo phép so sánh hai nhánh giống nhau. Mỗi lần chạy tạo thư mục mới trong `data/roi_ab/`, chứa:
+Nếu không truyền `--roi`/`--select-roi`, tool đọc khóa `box` trong mục `[roi]`. Nó từ chối ROI toàn khung để tránh tạo phép so sánh hai nhánh giống nhau. Mỗi lần chạy tạo thư mục mới trong `data/roi_ab/`, chứa:
 
 - `comparison.mp4`: toàn khung bên trái, crop bên phải; cả hai vẽ trên ảnh gốc, có viền ROI và số detection trong ROI.
 - `summary.json`: model, backend, input thực tế của ONNX/OpenVINO, hệ số phóng đại đối tượng, cấu hình, latency trung bình/p95, số detection theo class và số frame có detection trong ROI.

@@ -1,62 +1,52 @@
-import os
 from pathlib import Path
-from dotenv import load_dotenv
+
+from src.configs.runtime import PROJECT_ROOT, get_rtsp_url, read_config
 
 from src.inference.roi import InferenceROI
 
 
 class Settings:
 
-    def __init__(self):
+    def __init__(self, config=None):
 
-        project_root = Path(__file__).resolve().parents[2]
-        load_dotenv(project_root / ".env")
+        if config is None:
+            config = read_config()
 
         # Model
         self.model_folder = Path(
-            os.getenv("MODEL_FOLDER", "models")
+            config.get("model", "folder", fallback="models")
         )
 
-        self.backend = os.getenv(
-            "INFERENCE_BACKEND", "onnx"
-        ).strip().lower()
+        self.backend = config.get("model", "backend", fallback="onnx").strip().lower()
 
-        self.model_name = os.getenv(
-            "MODEL_NAME", "yolo26n.onnx"
-        )
+        self.model_name = config.get("model", "name", fallback="yolo26n.onnx")
 
         self.model_path = self.model_folder / self.model_name
 
-        self.onnx_provider = os.getenv(
-            "ONNX_PROVIDER", "auto"
-        ).strip().lower()
+        self.onnx_provider = config.get("model", "onnx-provider", fallback="auto").strip().lower()
 
         # RTSP
-        self.rtsp_enabled = os.getenv(
-            "RTSP_ENABLED", "true"
-        ).strip().lower() == "true"
-        self.rtsp_url = os.getenv("RTSP_URL")
-        self.rtsp_transport = os.getenv(
-            "RTSP_TRANSPORT", "udp"
-        ).strip().lower()
+        self.rtsp_enabled = config.get("rtsp", "enabled", fallback="true").strip().lower() == "true"
+        self.rtsp_url = get_rtsp_url()
+        self.rtsp_transport = config.get("rtsp", "transport", fallback="udp").strip().lower()
 
         self.reconnect_delay = 2
 
         # MP4 input/output
-        self.mp4_enabled = os.getenv(
-            "MP4_ENABLED", "false"
+        self.mp4_enabled = config.get(
+            "mp4", "enabled", fallback="false"
         ).strip().lower() == "true"
-        mp4_path = os.getenv("MP4_PATH")
+        mp4_path = config.get("mp4", "path", fallback=None)
         self.mp4_path = (
-            project_root / mp4_path
+            PROJECT_ROOT / mp4_path
             if mp4_path and not Path(mp4_path).is_absolute()
             else Path(mp4_path)
             if mp4_path
             else None
         )
-        mp4_output_path = os.getenv("MP4_OUTPUT_PATH")
+        mp4_output_path = config.get("mp4", "output-path", fallback=None)
         self.mp4_output_path = (
-            project_root / mp4_output_path
+            PROJECT_ROOT / mp4_output_path
             if mp4_output_path and not Path(mp4_output_path).is_absolute()
             else Path(mp4_output_path)
             if mp4_output_path
@@ -64,21 +54,19 @@ class Settings:
         )
 
         # Detection
-        self.imgsz = int(os.getenv("IMGSZ", 640))
-        self.conf = float(os.getenv("CONF", 0.5))
-        self.iou = float(os.getenv("IOU", 0.45))
+        self.imgsz = int(config.get("detection", "image-size", fallback=640))
+        self.conf = float(config.get("detection", "confidence", fallback=0.5))
+        self.iou = float(config.get("detection", "iou", fallback=0.45))
 
-        roi_enabled = os.getenv("ROI_ENABLED", "false").strip().lower()
+        roi_enabled = config.get("roi", "enabled", fallback="false").strip().lower()
         if roi_enabled not in {"true", "false"}:
             raise ValueError("ROI_ENABLED must be True or False")
         self.roi_enabled = roi_enabled == "true"
         self.roi_box = InferenceROI.parse_box(
-            os.getenv("ROI_BOX", "0,0,1,1")
+            config.get("roi", "box", fallback="0,0,1,1")
         )
 
-        tracking_enabled = os.getenv(
-            "TRACKING_ENABLED", "false"
-        ).strip().lower()
+        tracking_enabled = config.get("tracking", "enabled", fallback="false").strip().lower()
 
         if tracking_enabled not in {"true", "false"}:
             raise ValueError(
@@ -86,22 +74,16 @@ class Settings:
             )
 
         self.tracking_enabled = tracking_enabled == "true"
-        self.tracking_model = os.getenv(
-            "TRACKING_MODEL", "customtrack.yaml"
-        ).strip()
+        self.tracking_model = config.get("tracking", "model", fallback="customtrack.yaml").strip()
 
-        pyrlk_enabled = os.getenv(
-            "PYRLK", "false"
-        ).strip().lower()
+        pyrlk_enabled = config.get("tracking", "pyrlk", fallback="false").strip().lower()
 
         if pyrlk_enabled not in {"true", "false"}:
             raise ValueError("PYRLK must be True or False")
 
         self.pyrlk_enabled = pyrlk_enabled == "true"
 
-        tracking_trail = os.getenv(
-            "TRACKING_TRAIL_ENABLED", "true"
-        ).strip().lower()
+        tracking_trail = config.get("tracking.trail", "enabled", fallback="true").strip().lower()
 
         if tracking_trail not in {"true", "false"}:
             raise ValueError(
@@ -110,41 +92,37 @@ class Settings:
 
         self.tracking_trail_enabled = tracking_trail == "true"
         self.tracking_trail_length = int(
-            os.getenv("TRACKING_TRAIL_LENGTH", "30")
+            config.get("tracking.trail", "length", fallback="30")
         )
         self.tracking_trail_thickness = int(
-            os.getenv("TRACKING_TRAIL_THICKNESS", "2")
+            config.get("tracking.trail", "thickness", fallback="2")
         )
-        max_points = os.getenv("TRACKING_TRAIL_MAX_POINTS")
+        max_points = config.get("tracking.trail", "max-points", fallback=None)
         if max_points is None:
-            max_points = os.getenv("TRACKING_TRAIL_LENGTH", "200")
+            max_points = config.get("tracking.trail", "length", fallback="200")
         self.tracking_trail_max_points = int(max_points)
         self.tracking_trail_min_point_distance = float(
-            os.getenv("TRACKING_TRAIL_MIN_POINT_DISTANCE", "5")
+            config.get("tracking.trail", "min-point-distance", fallback="5")
         )
-        adaptive_sampling = os.getenv(
-            "TRACKING_TRAIL_ADAPTIVE_SAMPLING", "true"
-        ).strip().lower()
+        adaptive_sampling = config.get("tracking.trail", "adaptive-sampling", fallback="true").strip().lower()
         if adaptive_sampling not in {"true", "false"}:
             raise ValueError(
                 "TRACKING_TRAIL_ADAPTIVE_SAMPLING must be True or False"
             )
         self.tracking_trail_adaptive_sampling = adaptive_sampling == "true"
         self.tracking_trail_max_sampling_distance = float(
-            os.getenv("TRACKING_TRAIL_MAX_SAMPLING_DISTANCE", "15")
+            config.get("tracking.trail", "max-sampling-distance", fallback="15")
         )
         self.tracking_trail_screen_margin = int(
-            os.getenv("TRACKING_TRAIL_SCREEN_MARGIN", "20")
+            config.get("tracking.trail", "screen-margin", fallback="20")
         )
         self.tracking_trail_outside_confirm_frames = int(
-            os.getenv("TRACKING_TRAIL_OUTSIDE_CONFIRM_FRAMES", "3")
+            config.get("tracking.trail", "outside-confirm-frames", fallback="3")
         )
         self.tracking_trail_lost_retention_frames = int(
-            os.getenv("TRACKING_TRAIL_LOST_RETENTION_FRAMES", "3")
+            config.get("tracking.trail", "lost-retention-frames", fallback="3")
         )
-        allow_class_change = os.getenv(
-            "TRACKING_TRAIL_ALLOW_CLASS_CHANGE", "false"
-        ).strip().lower()
+        allow_class_change = config.get("tracking.trail", "allow-class-change", fallback="false").strip().lower()
         if allow_class_change not in {"true", "false"}:
             raise ValueError(
                 "TRACKING_TRAIL_ALLOW_CLASS_CHANGE must be True or False"
@@ -153,25 +131,25 @@ class Settings:
             allow_class_change == "true"
         )
         self.tracking_trail_class_change_confirm_frames = int(
-            os.getenv("TRACKING_TRAIL_CLASS_CHANGE_CONFIRM_FRAMES", "3")
+            config.get("tracking.trail", "class-change-confirm-frames", fallback="3")
         )
 
         # Frame rates
-        self.display_fps = int(os.getenv("DISPLAY_FPS", 30))
-        self.inference_fps = int(os.getenv("INFERENCE_FPS", 5))
+        self.display_fps = int(config.get("display", "fps", fallback=30))
+        self.inference_fps = int(config.get("detection", "fps", fallback=5))
 
         # CPU
         self.cpu_threads = int(
-            os.getenv("CPU_THREADS", 4)
+            config.get("openvino", "cpu-threads", fallback=4)
         )
 
         # Display
         self.screen_width = int(
-            os.getenv("SCREEN_WIDTH", 1920)
+            config.get("screen", "width", fallback=1920)
         )
 
         self.screen_height = int(
-            os.getenv("SCREEN_HEIGHT", 1080)
+            config.get("screen", "height", fallback=1080)
         )
 
         source_name = "MP4" if self.mp4_enabled else "RTSP"

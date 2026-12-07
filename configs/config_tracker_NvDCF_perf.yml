@@ -31,9 +31,9 @@ TargetManagement:
 
   # [Creation & Termination Policy]
   minIouDiff4NewTarget: 0.7418    # If the IOU between the newly detected object and any of the existing targets is higher than this threshold, this newly detected object will be discarded.
-  minTrackerConfidence: 0.4009    # If the confidence of an object tracker is lower than this on the fly, then it will be tracked in shadow mode. Valid Range: [0.0, 1.0]
+  minTrackerConfidence: 0.15    # If the confidence of an object tracker is lower than this on the fly, then it will be tracked in shadow mode. Valid Range: [0.0, 1.0]
   probationAge: 2    # If the target's age exceeds this, the target will be considered to be valid.
-  maxShadowTrackingAge: 120    # Max length of shadow tracking. If the shadowTrackingAge exceeds this limit, the tracker will be terminated.
+  maxShadowTrackingAge: 90    # Max length of shadow tracking. If the shadowTrackingAge exceeds this limit, the tracker will be terminated.
   earlyTerminationAge: 0    # Disable early termination because tracked ROIs provide detections at different rates.
 
 TrajectoryManagement:
@@ -74,7 +74,7 @@ VisualTracker:
 
   # [NvDCF: Feature Extraction]
   useColorNames: 1    # Use ColorNames feature
-  useHog: 0    # Use Histogram-of-Oriented-Gradient (HOG) feature
+  useHog: 1   # Use Histogram-of-Oriented-Gradient (HOG) feature
   featureImgSizeLevel: 2    # Size of a feature image. Valid range: {1, 2, 3, 4, 5}, from the smallest to the largest
   featureFocusOffsetFactor_y: -0.2000    # The offset for the center of hanning window relative to the feature height. The center of hanning window would move by (featureFocusOffsetFactor_y*featureMatSize.height) in vertical direction
 

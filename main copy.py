@@ -7,24 +7,24 @@ import numpy as np
 import openvino as ov
 
 from pathlib import Path
-from dotenv import load_dotenv
+from src.configs.runtime import get_rtsp_url, read_config
 
 
 # =========================================================
 # 1. CONFIGURATION
 # =========================================================
 
-load_dotenv()
+config = read_config()
 
 # Model configuration
-MODEL_FOLDER = Path(os.getenv("MODEL_FOLDER", "models"))
-INFERENCE_BACKEND = os.getenv("INFERENCE_BACKEND", "onnx").strip().lower()
-MODEL_NAME = os.getenv("MODEL_NAME", "yolo26n.onnx")
+MODEL_FOLDER = Path(config.get("model", "folder", fallback="models"))
+INFERENCE_BACKEND = config.get("model", "backend", fallback="onnx").strip().lower()
+MODEL_NAME = config.get("model", "name", fallback="yolo26n.onnx")
 
 MODEL = MODEL_FOLDER / MODEL_NAME
 
 # RTSP
-RTSP_URL = os.getenv("RTSP_URL")
+RTSP_URL = get_rtsp_url()
 
 if not RTSP_URL:
     raise ValueError("RTSP_URL is not configured in .env")
@@ -57,24 +57,19 @@ if not MODEL.exists():
     )
 
 # Display
-SCREEN_WIDTH = int(os.getenv("SCREEN_WIDTH", "1920"))
-SCREEN_HEIGHT = int(os.getenv("SCREEN_HEIGHT", "1080"))
+SCREEN_WIDTH = int(config.get("screen", "width", fallback="1920"))
+SCREEN_HEIGHT = int(config.get("screen", "height", fallback="1080"))
 
 # Detection
-IMGSZ = int(os.getenv("IMGSZ", "640"))
-CONF = float(os.getenv("CONF", "0.5"))
-IOU = float(os.getenv("IOU", "0.45"))
+IMGSZ = int(config.get("detection", "image-size", fallback="640"))
+CONF = float(config.get("detection", "confidence", fallback="0.5"))
+IOU = float(config.get("detection", "iou", fallback="0.45"))
 
 # CPU configuration
-CPU_THREADS = int(os.getenv("CPU_THREADS", "4"))
+CPU_THREADS = int(config.get("openvino", "cpu-threads", fallback="4"))
 
-GPU_MODE = os.getenv(
-    "GPU_MODE", "False"
-).strip().lower() in ("true", "1", "yes", "on")
+GPU_MODE = config.get("model", "gpu-mode", fallback="False").strip().lower() in ("true", "1", "yes", "on")
 
-INFERENCE_BACKEND = os.getenv(
-    "INFERENCE_BACKEND", "onnx"
-).lower()
 
 # RTSP
 RECONNECT_DELAY = 2

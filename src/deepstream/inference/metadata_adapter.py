@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pyds
 
+from src.deepstream.visualization.class_colors import get_class_color, style_tracked_box
+
 
 UNTRACKED_OBJECT_ID = 0xFFFFFFFFFFFFFFFF
 
@@ -173,12 +175,7 @@ class MetadataAdapter:
         rect.border_width = self.border_width
         rect.has_bg_color = 0
 
-        rect.border_color.set(
-            0.0,
-            1.0,
-            0.0,
-            1.0
-        )
+        rect.border_color.set(*get_class_color(class_id))
 
         # -------------------------------
         # Display text
@@ -216,6 +213,9 @@ class MetadataAdapter:
             0.0,
             0.7
         )
+
+        if detection.get("use_tracking_style"):
+            style_tracked_box(obj_meta, label, detection.get("display_track_id"))
 
         # -------------------------------
         # Attach object metadata

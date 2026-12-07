@@ -2,7 +2,6 @@ import argparse
 import csv
 import json
 import math
-import os
 import sys
 import time
 from collections import Counter, defaultdict
@@ -16,9 +15,9 @@ if str(PROJECT_ROOT) not in sys.path:
 import cv2
 import numpy as np
 import torch
-from dotenv import load_dotenv
 from ultralytics import YOLO
 
+from src.configs.runtime import read_config
 from src.tracking.object_tracker import ObjectTracker
 from src.visualization.drawer import Drawer
 
@@ -483,7 +482,7 @@ def write_summary(results, output_dir):
 
 
 def main():
-    load_dotenv(PROJECT_ROOT / ".env")
+    config = read_config()
 
     parser = argparse.ArgumentParser(
         description="Test Ultralytics trackers on a video"
@@ -521,17 +520,17 @@ def main():
     parser.add_argument(
         "--imgsz",
         type=int,
-        default=int(os.getenv("IMGSZ", "640"))
+        default=int(config.get("detection", "image-size", fallback="640"))
     )
     parser.add_argument(
         "--conf",
         type=float,
-        default=float(os.getenv("CONF", "0.35"))
+        default=float(config.get("detection", "confidence", fallback="0.35"))
     )
     parser.add_argument(
         "--iou",
         type=float,
-        default=float(os.getenv("IOU", "0.45"))
+        default=float(config.get("detection", "iou", fallback="0.45"))
     )
     parser.add_argument(
         "--trail-length",
@@ -584,8 +583,8 @@ def main():
     if args.model:
         model_path = resolve_path(args.model)
     else:
-        model_folder = os.getenv("MODEL_FOLDER", "models")
-        model_name = os.getenv("MODEL_NAME", "yolo26m.engine")
+        model_folder = config.get("model", "folder", fallback="models")
+        model_name = config.get("model", "name", fallback="yolo26m.engine")
         model_path = resolve_path(
             Path(model_folder) / model_name
         )

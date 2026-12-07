@@ -1,5 +1,7 @@
 import time
 
+from dataclasses import dataclass
+
 from threading import RLock
 
 import cv2
@@ -8,6 +10,17 @@ import numpy as np
 TRAFFIC_LIGHT_CLASS_ID = 9
 TRAFFIC_LIGHT_ROI_ID = "ed2b7bc3"
 TRAFFIC_LIGHT_CONF_THRESHOLD = 0.1
+
+
+@dataclass
+class PreparedROI:
+    roi: dict
+    tensor: np.ndarray
+    rectangle: tuple
+    transform: dict
+    class_thresholds: dict
+    min_confidence: float
+    metrics: dict
 
 
 class SequentialROIInference:
@@ -38,11 +51,6 @@ class SequentialROIInference:
         self.nms_threshold = nms_threshold
 
         self.inference_lock = RLock()
-
-    def confidence_threshold(self, roi_id, class_id):
-        if roi_id == TRAFFIC_LIGHT_ROI_ID and class_id == TRAFFIC_LIGHT_CLASS_ID:
-            return TRAFFIC_LIGHT_CONF_THRESHOLD
-        return self.conf_threshold
 
     # ========================================
     # POLYGON -> RECTANGLE
@@ -274,12 +282,10 @@ class SequentialROIInference:
         return result >= 0
 
     # ========================================
-    # INFERENCE ONE ROI
+    # PREPARE ONE ROI
     # ========================================
 
-    def infer_roi(self, frame, roi):
-
-        start_time = time.perf_counter()
+    def prepare_roi(self, frame, roi):
 
         frame_height, frame_width = frame.shape[:2]
 
@@ -360,38 +366,37 @@ class SequentialROIInference:
             time.perf_counter() - tensor_start
         ) * 1000
 
-        # Total preprocessing
-        # Excludes bounding rectangle and crop
+        class_thresholds = roi.get("conf_thresh", {})
+        if roi["id"] == TRAFFIC_LIGHT_ROI_ID:
+            class_thresholds = {
+                str(TRAFFIC_LIGHT_CLASS_ID): TRAFFIC_LIGHT_CONF_THRESHOLD,
+                **class_thresholds,
+            }
+        min_confidence = min([self.conf_threshold, *class_thresholds.values()])
 
-        preprocess_ms = (
-            letterbox_ms + tensor_ms
+        return PreparedROI(
+            roi=roi,
+            tensor=tensor,
+            rectangle=rectangle,
+            transform=transform,
+            class_thresholds=class_thresholds,
+            min_confidence=min_confidence,
+            metrics={
+                "roi_id": roi["id"],
+                "tracking": roi.get("tracking", True),
+                "rectangle_ms": rectangle_ms,
+                "crop_ms": crop_ms,
+                "letterbox_ms": letterbox_ms,
+                "tensor_ms": tensor_ms,
+                "preprocess_ms": letterbox_ms + tensor_ms,
+                "crop_width": crop.shape[1],
+                "crop_height": crop.shape[0],
+            }
         )
 
-        # ========================================
-        # 5. TensorRT Inference
-        # ========================================
-
-        infer_start = time.perf_counter()
-
-        with self.inference_lock:
-
-            predictions = (
-                self.inference_backend.infer(
-                    tensor
-                )
-            )
-
-            backend_metrics = (
-                self.inference_backend.get_metrics()
-            )
-
-        inference_ms = (
-            time.perf_counter() - infer_start
-        ) * 1000
-
-        # ========================================
-        # 6. Postprocessing
-        # ========================================
+    def finish_roi(self, frame, prepared, predictions, backend_metrics, inference_ms):
+        roi = prepared.roi
+        frame_height, frame_width = frame.shape[:2]
 
         postprocess_start = time.perf_counter()
 
@@ -412,15 +417,15 @@ class SequentialROIInference:
                 else None
             )
 
-            if confidence < self.confidence_threshold(roi["id"], class_id):
+            if confidence < prepared.class_thresholds.get(str(class_id), self.conf_threshold):
                 if checks is not None:
                     checks.append(f"{confidence:.3f}:below_threshold")
                 continue
 
             bbox = self.remap_bbox(
                 prediction["bbox"],
-                rectangle,
-                transform
+                prepared.rectangle,
+                prepared.transform
             )
 
             if bbox is None:
@@ -454,71 +459,45 @@ class SequentialROIInference:
             - postprocess_start
         ) * 1000
 
-        # ========================================
-        # 7. Total ROI Latency
-        # ========================================
-
-        total_ms = (
-            time.perf_counter() - start_time
-        ) * 1000
-
-        # ========================================
-        # 8. Collect Metrics
-        # ========================================
-
         metrics = {
-
-            "roi_id": roi["id"],
-            "tracking": roi.get("tracking", True),
-
-            # ROI preprocessing
-            "rectangle_ms": rectangle_ms,
-
-            "crop_ms": crop_ms,
-
-            "letterbox_ms": letterbox_ms,
-
-            "tensor_ms": tensor_ms,
-
-            "preprocess_ms": preprocess_ms,
-
-            # TensorRT backend
-            "h2d_ms": backend_metrics.get(
-                "h2d_ms"
-            ),
-
-            "gpu_inference_ms": backend_metrics.get(
-                "inference_ms"
-            ),
-
-            "d2h_ms": backend_metrics.get(
-                "d2h_ms"
-            ),
-
-            "backend_total_ms": backend_metrics.get(
-                "total_ms"
-            ),
-
+            **prepared.metrics,
+            "h2d_ms": backend_metrics.get("h2d_ms"),
+            "gpu_inference_ms": backend_metrics.get("inference_ms"),
+            "d2h_ms": backend_metrics.get("d2h_ms"),
+            "backend_total_ms": backend_metrics.get("total_ms"),
             "inference_ms": inference_ms,
-
-            # Postprocessing
             "postprocess_ms": postprocess_ms,
-
-            # Total ROI performance
-            "total_ms": total_ms,
-
             "detection_count": len(detections),
-
-            # ROI resolution
-            "crop_width": crop.shape[1],
-
-            "crop_height": crop.shape[0]
         }
 
         if traffic_light_checks is not None:
             metrics["traffic_light_checks"] = traffic_light_checks
 
         return detections, metrics
+
+    def infer_roi(self, frame, roi):
+        start_time = time.perf_counter()
+        prepared = self.prepare_roi(frame, roi)
+        infer_start = time.perf_counter()
+
+        with self.inference_lock:
+            predictions = self.inference_backend.infer(
+                prepared.tensor, conf_threshold=prepared.min_confidence
+            )
+            backend_metrics = self.inference_backend.get_metrics()
+
+        inference_ms = (time.perf_counter() - infer_start) * 1000
+        detections, metrics = self.finish_roi(
+            frame, prepared, predictions, backend_metrics, inference_ms
+        )
+        metrics["batch_size"] = 1
+        metrics["total_ms"] = (time.perf_counter() - start_time) * 1000
+        return detections, metrics
+
+    def infer_rois(self, frame, rois):
+        for roi in rois:
+            detections, metrics = self.infer_roi(frame, roi)
+            yield roi["id"], detections, metrics
 
     # ========================================
     # CROSS-ROI CLASS-AWARE NMS
@@ -534,11 +513,6 @@ class SequentialROIInference:
         for detection in detections:
 
             class_id = detection["class_id"]
-
-            if detection["confidence"] < self.confidence_threshold(
-                detection["roi_id"], class_id
-            ):
-                continue
 
             class_groups.setdefault(
                 class_id, []
@@ -609,22 +583,11 @@ class SequentialROIInference:
         inferred_roi_ids = []
         roi_metrics = []
 
-        # ========================================
-        # 1. GET ROI CONFIGURATION
-        # ========================================
-
         config = self.roi_manager.get_scheduler_config()
+        full_frame = source_id == config["source_id"] and not config["rois"]
 
-        # ========================================
-        # 2. FULL FRAME FALLBACK
-        # ========================================
-
-        if (
-            source_id == config["source_id"]
-            and not config["rois"]
-        ):
-
-            full_frame_roi = {
+        if full_frame:
+            rois = [{
                 "id": "full_frame",
                 "name": "Full Frame",
                 "enabled": True,
@@ -634,81 +597,31 @@ class SequentialROIInference:
                     [1.0, 1.0],
                     [0.0, 1.0]
                 ]
-            }
-
-            detections, metrics = self.infer_roi(
-                frame,
-                full_frame_roi
-            )
-
-            all_detections.extend(
-                detections
-            )
-
-            roi_metrics.append(metrics)
-
-            inferred_roi_ids.append(
-                "full_frame"
-            )
-
-        # ========================================
-        # 3. SEQUENTIAL ROI INFERENCE
-        # ========================================
-
+            }]
         else:
-
-            due_rois = (
-                self.roi_scheduler.get_due_rois(
-                    source_id=source_id,
-                    frame_number=frame_number,
-                    frame_time=frame_time
-                )
+            due_rois = self.roi_scheduler.get_due_rois(
+                source_id=source_id,
+                frame_number=frame_number,
+                frame_time=frame_time
             )
-
+            rois = []
             for task in due_rois:
+                roi = self.roi_manager.get_roi(source_id, task["roi_id"])
+                if roi is not None and roi.get("enabled", True):
+                    rois.append(roi)
 
-                roi_id = task["roi_id"]
+        for roi_id, detections, metrics in self.infer_rois(frame, rois):
+            all_detections.extend(detections)
+            roi_metrics.append(metrics)
+            inferred_roi_ids.append(roi_id)
 
-                roi = self.roi_manager.get_roi(
-                    source_id,
-                    roi_id
-                )
-
-                if roi is None:
-                    continue
-
-                if not roi.get("enabled", True):
-                    continue
-
-                detections, metrics = self.infer_roi(
-                    frame,
-                    roi
-                )
-
-                all_detections.extend(
-                    detections
-                )
-
-                roi_metrics.append(metrics)
-
-                inferred_roi_ids.append(
-                    roi_id
-                )
-
+            if not full_frame:
                 self.roi_scheduler.mark_inferred(
                     source_id=source_id,
                     roi_id=roi_id,
                     frame_number=frame_number,
                     frame_time=frame_time
                 )
-
-        # ========================================
-        # 4. CROSS-ROI NMS
-        # ========================================
-
-        # ========================================
-        # Cross-ROI NMS
-        # ========================================
 
         nms_start = time.perf_counter()
 
@@ -746,7 +659,7 @@ class SequentialROIInference:
             "detections": detections,
 
             "roi_metrics": roi_metrics,
-            
+
             "nms_ms": nms_ms,
 
             "total_latency_ms": total_ms
