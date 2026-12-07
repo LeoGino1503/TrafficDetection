@@ -89,7 +89,8 @@ class MetadataAdapter:
         frame_meta,
         detection,
         frame_width,
-        frame_height
+        frame_height,
+        evidence=None
     ):
 
         rectangle = self.validate_bbox(
@@ -99,6 +100,8 @@ class MetadataAdapter:
         )
 
         if rectangle is None:
+            if evidence is not None:
+                evidence.reject(detection["roi_id"], "metadata", "invalid_metadata_box", detection)
             return False
 
         left, top, width, height = rectangle
@@ -112,6 +115,8 @@ class MetadataAdapter:
         )
 
         if class_id < 0 or not math.isfinite(confidence):
+            if evidence is not None:
+                evidence.reject(detection["roi_id"], "metadata", "invalid_class_or_confidence", detection)
             return False
 
         label = self.get_label(class_id)
@@ -227,6 +232,8 @@ class MetadataAdapter:
             None
         )
 
+        if evidence is not None:
+            evidence.add_tracker_input(detection, rectangle)
         return True
 
     # ========================================
@@ -239,7 +246,8 @@ class MetadataAdapter:
         frame_meta,
         result,
         frame_width,
-        frame_height
+        frame_height,
+        evidence=None
     ):
 
         detections = result["detections"]
@@ -261,7 +269,8 @@ class MetadataAdapter:
                     frame_meta=frame_meta,
                     detection=detection,
                     frame_width=frame_width,
-                    frame_height=frame_height
+                    frame_height=frame_height,
+                    evidence=evidence
                 )
 
                 if success:

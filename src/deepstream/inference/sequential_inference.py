@@ -398,7 +398,7 @@ class SequentialROIInference:
             evidence.add_roi(prepared, crop, image)
         return prepared
 
-    def finish_roi(self, frame, prepared, predictions, backend_metrics, inference_ms, evidence=None):
+    def finish_roi(self, frame, prepared, predictions, evidence=None):
         roi = prepared.roi
         frame_height, frame_width = frame.shape[:2]
 
@@ -424,6 +424,8 @@ class SequentialROIInference:
             if confidence < prepared.class_thresholds.get(str(class_id), self.conf_threshold):
                 if checks is not None:
                     checks.append(f"{confidence:.3f}:below_threshold")
+                if evidence is not None:
+                    evidence.reject(roi["id"], "roi_filter", "below_threshold", prediction)
                 continue
 
             bbox = self.remap_bbox(
@@ -435,6 +437,8 @@ class SequentialROIInference:
             if bbox is None:
                 if checks is not None:
                     checks.append(f"{confidence:.3f}:invalid_box")
+                if evidence is not None:
+                    evidence.reject(roi["id"], "roi_filter", "invalid_box", prediction)
                 continue
 
             if not self.is_inside_polygon(
@@ -445,6 +449,8 @@ class SequentialROIInference:
             ):
                 if checks is not None:
                     checks.append(f"{confidence:.3f}:outside_polygon")
+                if evidence is not None:
+                    evidence.reject(roi["id"], "roi_filter", "outside_polygon", prediction)
                 continue
 
             if checks is not None:
@@ -465,11 +471,6 @@ class SequentialROIInference:
 
         metrics = {
             **prepared.metrics,
-            "h2d_ms": backend_metrics.get("h2d_ms"),
-            "gpu_inference_ms": backend_metrics.get("inference_ms"),
-            "d2h_ms": backend_metrics.get("d2h_ms"),
-            "backend_total_ms": backend_metrics.get("total_ms"),
-            "inference_ms": inference_ms,
             "postprocess_ms": postprocess_ms,
             "detection_count": len(detections),
         }
@@ -481,29 +482,55 @@ class SequentialROIInference:
             evidence.add_predictions(roi["id"], predictions, detections)
         return detections, metrics
 
-    def infer_roi(self, frame, roi, evidence=None):
-        start_time = time.perf_counter()
-        prepared = self.prepare_roi(frame, roi, evidence)
-        infer_start = time.perf_counter()
+    def infer_batches(self, frame, rois, evidence=None):
+        for roi in rois:
+            yield self.execute_batch(frame, [roi], evidence, use_batch_api=False)
+
+    def execute_batch(self, frame, rois, evidence, *, use_batch_api):
+        prepared = [self.prepare_roi(frame, roi, evidence) for roi in rois]
+        pack_start = time.perf_counter()
+        tensor = (
+            prepared[0].tensor if len(prepared) == 1
+            else np.concatenate([item.tensor for item in prepared], axis=0)
+        )
+        packing_ms = (time.perf_counter() - pack_start) * 1000
+        thresholds = [item.min_confidence for item in prepared]
+        options = {"collect_evidence": True} if evidence is not None else {}
 
         with self.inference_lock:
-            predictions = self.inference_backend.infer(
-                prepared.tensor, conf_threshold=prepared.min_confidence
-            )
-            backend_metrics = self.inference_backend.get_metrics()
+            if use_batch_api:
+                predictions = self.inference_backend.infer_batch(
+                    tensor, conf_thresholds=thresholds, **options
+                )
+            else:
+                predictions = [self.inference_backend.infer(
+                    tensor, conf_threshold=thresholds[0], **options
+                )]
+            execution = self.inference_backend.get_metrics()
 
-        inference_ms = (time.perf_counter() - infer_start) * 1000
-        detections, metrics = self.finish_roi(
-            frame, prepared, predictions, backend_metrics, inference_ms, evidence
+        if len(predictions) != len(prepared):
+            raise RuntimeError("TensorRT returned an unexpected number of ROI results")
+
+        execution.update(
+            roi_ids=[roi["id"] for roi in rois],
+            input_slots=[{"roi_ids": [roi["id"]], "dummy": False} for roi in rois],
+            dummy_roi_count=0,
+            packing_ms=packing_ms,
         )
-        metrics["batch_size"] = 1
-        metrics["total_ms"] = (time.perf_counter() - start_time) * 1000
-        return detections, metrics
-
-    def infer_rois(self, frame, rois, evidence=None):
-        for roi in rois:
-            detections, metrics = self.infer_roi(frame, roi, evidence)
-            yield roi["id"], detections, metrics
+        if evidence is not None:
+            evidence.add_overhead(
+                "backend_rejection_accounting", execution.get("evd_rejection_accounting_ms", 0.0)
+            )
+        results = []
+        for item, output in zip(prepared, predictions):
+            detections, metrics = self.finish_roi(frame, item, output, evidence)
+            metrics["roi_cpu_ms"] = sum(
+                metrics[key] for key in (
+                    "rectangle_ms", "crop_ms", "preprocess_ms", "postprocess_ms"
+                )
+            )
+            results.append((detections, metrics))
+        return execution, results
 
     # ========================================
     # CROSS-ROI CLASS-AWARE NMS
@@ -572,24 +599,7 @@ class SequentialROIInference:
     # PROCESS ORIGINAL CAMERA FRAME
     # ========================================
 
-    def process_frame(
-        self,
-        source_id,
-        frame,
-        frame_number,
-        frame_time=None,
-        evidence=None
-    ):
-
-        if frame_time is None:
-            frame_time = time.monotonic()
-
-        start_time = time.perf_counter()
-
-        all_detections = []
-        inferred_roi_ids = []
-        roi_metrics = []
-
+    def plan_rois(self, source_id, frame_number, frame_time):
         config = self.roi_manager.get_scheduler_config()
         full_frame = source_id == config["source_id"] and not config["rois"]
 
@@ -617,18 +627,37 @@ class SequentialROIInference:
                 if roi is not None and roi.get("enabled", True):
                     rois.append(roi)
 
-        for roi_id, detections, metrics in self.infer_rois(frame, rois, evidence):
-            all_detections.extend(detections)
-            roi_metrics.append(metrics)
-            inferred_roi_ids.append(roi_id)
+        return rois, full_frame
 
-            if not full_frame:
-                self.roi_scheduler.mark_inferred(
-                    source_id=source_id,
-                    roi_id=roi_id,
-                    frame_number=frame_number,
-                    frame_time=frame_time
-                )
+    def process_frame(
+        self, source_id, frame, frame_number, frame_time=None, evidence=None, plan=None
+    ):
+        if frame_time is None:
+            frame_time = time.monotonic()
+        start_time = time.perf_counter()
+        rois, full_frame = self.plan_rois(source_id, frame_number, frame_time) if plan is None else plan
+        all_detections = []
+        inferred_roi_ids = []
+        roi_metrics = []
+        executions = []
+
+        for execution, results in self.infer_batches(frame, rois, evidence):
+            execution_index = len(executions)
+            executions.append(execution)
+            for detections, metrics in results:
+                roi_id = metrics["roi_id"]
+                metrics["execution_index"] = execution_index
+                all_detections.extend(detections)
+                roi_metrics.append(metrics)
+                inferred_roi_ids.append(roi_id)
+
+                if not full_frame:
+                    self.roi_scheduler.mark_inferred(
+                        source_id=source_id,
+                        roi_id=roi_id,
+                        frame_number=frame_number,
+                        frame_time=frame_time
+                    )
 
         nms_start = time.perf_counter()
 
@@ -648,6 +677,12 @@ class SequentialROIInference:
             time.perf_counter() - start_time
         ) * 1000
 
+        if evidence is not None:
+            kept = {id(item) for item in detections}
+            for item in all_detections:
+                if id(item) not in kept:
+                    evidence.reject(item["roi_id"], "cross_roi_nms", "suppressed", item)
+
         # ========================================
         # 6. RETURN RESULTS
         # ========================================
@@ -666,6 +701,9 @@ class SequentialROIInference:
             "detections": detections,
 
             "roi_metrics": roi_metrics,
+            "executions": executions,
+            "tensorrt_execution_count": len(executions),
+            "dummy_roi_count": sum(execution["dummy_roi_count"] for execution in executions),
 
             "nms_ms": nms_ms,
 

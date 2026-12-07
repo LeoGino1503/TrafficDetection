@@ -67,7 +67,10 @@ class TensorRTBackend:
             "total_ms": 0.0
         }
 
+        startup_start = time.perf_counter()
         self.initialize()
+        self.initialization_ms = (time.perf_counter() - startup_start) * 1000
+        self.warmup_metrics = {}
 
     # ========================================
     # INITIALIZE
@@ -223,8 +226,9 @@ class TensorRTBackend:
 
         self.has_dynamic_shape = -1 in original_shape
         if self.has_dynamic_shape:
+            minimum, optimum, maximum = self.engine.get_profile_shape(0, self.input_index)
+            self.profile_batch_sizes = {"min": minimum[0], "opt": optimum[0], "max": maximum[0]}
             if self.dynamic_batch:
-                minimum, _, maximum = self.engine.get_profile_shape(0, self.input_index)
                 if minimum[0] != 1:
                     raise RuntimeError(
                         "Dynamic ROI batching without padding requires a TensorRT profile "
@@ -234,10 +238,12 @@ class TensorRTBackend:
 
             # Allocate reusable buffers for the largest batch at the configured image size.
             self.set_input_shape((self.max_batch_size, *self.input_shape[1:]))
-        elif original_shape != self.input_shape:
-            raise RuntimeError(
-                f"Engine input={original_shape}, requested={self.input_shape}"
-            )
+        else:
+            self.profile_batch_sizes = dict.fromkeys(("min", "opt", "max"), original_shape[0])
+            if original_shape != self.input_shape:
+                raise RuntimeError(
+                    f"Engine input={original_shape}, requested={self.input_shape}"
+                )
 
         print(
             f"[TensorRT] Input shape: {self.input_shape} | "
@@ -341,7 +347,7 @@ class TensorRTBackend:
     # YOLO26 POSTPROCESSING
     # ========================================
 
-    def postprocess(self, output, *, conf_threshold=None):
+    def postprocess(self, output, *, conf_threshold=None, rejections=None, evidence_timing=None):
 
         output = np.asarray(output)
 
@@ -372,12 +378,19 @@ class TensorRTBackend:
         if conf_threshold is None:
             conf_threshold = self.conf_threshold
 
-        valid_mask = (
-            np.isfinite(output).all(axis=1)
-            & (output[:, 4] >= conf_threshold)
-        )
-
-        output = output[valid_mask]
+        finite = np.isfinite(output).all(axis=1)
+        passes_threshold = output[:, 4] >= conf_threshold
+        if rejections is not None:
+            started = time.perf_counter()
+            rejections.update(
+                nonfinite_output=int(np.count_nonzero(~finite)),
+                below_backend_threshold=int(np.count_nonzero(finite & ~passes_threshold)),
+                invalid_class_id=0,
+                invalid_backend_box=0,
+            )
+            if evidence_timing is not None:
+                evidence_timing.append((time.perf_counter() - started) * 1000)
+        output = output[finite & passes_threshold]
 
         detections = []
 
@@ -388,6 +401,11 @@ class TensorRTBackend:
             )
 
             if class_id < 0 or not class_id.is_integer():
+                if rejections is not None:
+                    started = time.perf_counter()
+                    rejections["invalid_class_id"] += 1
+                    if evidence_timing is not None:
+                        evidence_timing.append((time.perf_counter() - started) * 1000)
                 continue
 
             x1 = np.clip(
@@ -407,6 +425,11 @@ class TensorRTBackend:
             )
 
             if x2 <= x1 or y2 <= y1:
+                if rejections is not None:
+                    started = time.perf_counter()
+                    rejections["invalid_backend_box"] += 1
+                    if evidence_timing is not None:
+                        evidence_timing.append((time.perf_counter() - started) * 1000)
                 continue
 
             detections.append({
@@ -426,18 +449,18 @@ class TensorRTBackend:
     # INFERENCE
     # ========================================
 
-    def infer(self, tensor, *, conf_threshold=None):
+    def infer(self, tensor, *, conf_threshold=None, collect_evidence=False):
 
         if tuple(tensor.shape) != self.input_shape:
             raise ValueError(
                 f"Invalid tensor shape: {tensor.shape}. Expected {self.input_shape}"
             )
-        return self._infer(tensor, [conf_threshold])[0]
+        return self._infer(tensor, [conf_threshold], collect_evidence)[0]
 
-    def infer_batch(self, tensor, *, conf_thresholds):
-        return self._infer(tensor, conf_thresholds)
+    def infer_batch(self, tensor, *, conf_thresholds, collect_evidence=False):
+        return self._infer(tensor, conf_thresholds, collect_evidence)
 
-    def _infer(self, tensor, conf_thresholds):
+    def _infer(self, tensor, conf_thresholds, collect_evidence):
         start_time = time.perf_counter()
         shape = tuple(tensor.shape)
         if (
@@ -474,7 +497,8 @@ class TensorRTBackend:
 
                 output_index = self.output_indices[0]
                 output_buffer = self.buffers[output_index]
-                output_shape = tuple(self.context.get_binding_shape(output_index))
+                binding_output_shape = tuple(self.context.get_binding_shape(output_index))
+                output_shape = binding_output_shape
                 if (
                     any(dim <= 0 for dim in output_shape)
                     or math.prod(output_shape) > output_buffer["host"].size
@@ -562,11 +586,17 @@ class TensorRTBackend:
                     self.event_d2h
                 )
 
+                rejection_counts = [{} for _ in conf_thresholds] if collect_evidence else None
+                evidence_timing = [] if collect_evidence else None
                 detections = [
-                    self.postprocess(sample, conf_threshold=threshold)
-                    for sample, threshold in zip(
-                        output_host.reshape(output_shape), conf_thresholds
+                    self.postprocess(
+                        sample, conf_threshold=threshold,
+                        rejections=rejection_counts[index] if rejection_counts is not None else None,
+                        evidence_timing=evidence_timing,
                     )
+                    for index, (sample, threshold) in enumerate(zip(
+                        output_host.reshape(output_shape), conf_thresholds
+                    ))
                 ]
 
                 total_ms = (
@@ -576,11 +606,18 @@ class TensorRTBackend:
                 self.inference_count += 1
 
                 self.last_metrics = {
+                    "execution_id": self.inference_count,
+                    "input_shape": tuple(self.context.get_binding_shape(self.input_index)),
+                    "output_shape": binding_output_shape,
+                    "batch_size": batch_size,
                     "h2d_ms": h2d_ms,
                     "inference_ms": inference_ms,
                     "d2h_ms": d2h_ms,
-                    "total_ms": total_ms
+                    "total_ms": total_ms,
                 }
+                if collect_evidence:
+                    self.last_metrics["sample_rejection_counts"] = rejection_counts
+                    self.last_metrics["evd_rejection_accounting_ms"] = sum(evidence_timing)
 
                 return detections
 
@@ -611,10 +648,16 @@ class TensorRTBackend:
             dtype=np.float32
         )
 
+        warmup_start = time.perf_counter()
+        executions = []
         for _ in range(iterations):
-
             self.infer(dummy)
+            executions.append({**self.get_metrics(), "dummy_input_count": len(dummy)})
 
+        self.warmup_metrics = {
+            "elapsed_ms": (time.perf_counter() - warmup_start) * 1000,
+            "executions": executions,
+        }
         self.inference_count = 0
 
         print(

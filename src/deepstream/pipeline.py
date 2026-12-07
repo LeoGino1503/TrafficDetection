@@ -1,3 +1,4 @@
+import math
 import gi
 
 gi.require_version("Gst", "1.0")
@@ -607,10 +608,24 @@ class DeepStreamPipeline:
                 obj = pyds.NvDsObjectMeta.cast(node.data)
                 rect = obj.rect_params
                 track_id = int(obj.object_id)
+                detector_rect = obj.detector_bbox_info.org_bbox_coords
+                detector_box = [
+                    float(detector_rect.left), float(detector_rect.top),
+                    float(detector_rect.left + detector_rect.width),
+                    float(detector_rect.top + detector_rect.height),
+                ]
+                detector_confidence = float(obj.confidence)
+                tracker_confidence = float(obj.tracker_confidence)
                 objects.append({
                     "track_id": track_id if track_id != INVALID_TRACK_ID else None,
                     "class_id": int(obj.class_id),
-                    "tracker_confidence": float(obj.tracker_confidence),
+                    "detector_confidence": detector_confidence if math.isfinite(detector_confidence) else None,
+                    "tracker_confidence": tracker_confidence if math.isfinite(tracker_confidence) else None,
+                    "detector_bbox": (
+                        detector_box if all(map(math.isfinite, detector_box))
+                        and detector_box[2] > detector_box[0] and detector_box[3] > detector_box[1]
+                        else None
+                    ),
                     "bbox": [
                         float(rect.left), float(rect.top),
                         float(rect.left + rect.width), float(rect.top + rect.height),
@@ -725,6 +740,8 @@ class DeepStreamPipeline:
             self.inference_backend.warmup(
                 iterations=10
             )
+            if self.evidence is not None:
+                self.evidence.record_engine(self.inference_backend)
 
             # ========================================
             # 3. ROI Inference
@@ -1051,6 +1068,8 @@ class DeepStreamPipeline:
             )
 
             self.display.publish(frame)
+            if not self.inference_probe.first_output_received:
+                self.inference_probe.first_output_received = True
             if self.evidence is not None:
                 self.evidence.record_output(int(buffer.pts), frame)
 

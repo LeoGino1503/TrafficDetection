@@ -14,11 +14,12 @@ class FakeBackend:
     def __init__(self):
         self.batch_sizes = []
 
-    def infer(self, tensor, *, conf_threshold):
-        return self.infer_batch(tensor, conf_thresholds=[conf_threshold])[0]
+    def infer(self, tensor, *, conf_threshold, collect_evidence=False):
+        return self.infer_batch(tensor, conf_thresholds=[conf_threshold], collect_evidence=collect_evidence)[0]
 
-    def infer_batch(self, tensor, *, conf_thresholds):
+    def infer_batch(self, tensor, *, conf_thresholds, collect_evidence=False):
         self.batch_sizes.append(len(tensor))
+        self.input_shape = tensor.shape
         return [
             [
                 {"class_id": int(round(sample[0, 0, 0] * 255)),
@@ -28,7 +29,13 @@ class FakeBackend:
         ]
 
     def get_metrics(self):
-        return {"inference_ms": 6.0}
+        return {
+            "execution_id": len(self.batch_sizes),
+            "input_shape": self.input_shape,
+            "output_shape": (self.input_shape[0], 1, 6),
+            "batch_size": self.input_shape[0],
+            "inference_ms": 6.0, "h2d_ms": 1.0, "d2h_ms": 2.0, "total_ms": 9.0,
+        }
 
 
 class DynamicBatchInferenceTests(unittest.TestCase):
@@ -77,11 +84,52 @@ class DynamicBatchInferenceTests(unittest.TestCase):
             result["detections"][0]["bbox"], [1360, 80, 1520, 240], atol=1
         )
         self.assertFalse(result["detections"][0]["tracking"])
-        self.assertEqual(sum(m["gpu_inference_ms"] for m in result["roi_metrics"]), 18.0)
+        for key, expected in (("inference_ms", 18.0), ("h2d_ms", 3.0), ("d2h_ms", 6.0), ("total_ms", 27.0)):
+            self.assertEqual(sum(item[key] for item in result["executions"]), expected)
+            self.assertTrue(all(key not in row for row in result["roi_metrics"]))
+        self.assertEqual([row["execution_index"] for row in result["roi_metrics"]], [0, 0, 1, 1, 2])
+        self.assertEqual([row["input_shape"][0] for row in result["executions"]], [2, 2, 1])
+        self.assertEqual([row["output_shape"][0] for row in result["executions"]], [2, 2, 1])
+        self.assertEqual(result["tensorrt_execution_count"], 3)
+        self.assertEqual(result["dummy_roi_count"], 0)
 
-        result = dynamic.process_frame(0, frame, 1, frame_time=0.1)
+        result = dynamic.process_frame(0, None, 1, frame_time=0.1)
         self.assertEqual(result["inferred_roi_ids"], [])
+        self.assertEqual(result["executions"], [])
+        self.assertEqual(result["tensorrt_execution_count"], 0)
         self.assertEqual(batch_backend.batch_sizes, [2, 2, 1])
+
+    def test_exact_engine_limit_and_different_roi_fps(self):
+        rois = [
+            {
+                "id": roi_id, "target_fps": fps,
+                "points": [[0, 0], [1, 0], [1, 1], [0, 1]],
+            }
+            for roi_id, fps in (("fast", 5), ("slow", 1))
+        ]
+        frame = np.zeros((320, 320, 3), dtype=np.uint8)
+        for strategy, first_batches in (
+            (SequentialROIInference, [1, 1]),
+            (DynamicBatchROIInference, [2]),
+        ):
+            with self.subTest(strategy=strategy.__name__):
+                executor, backend = self.make_executor(strategy, rois)
+                result = executor.process_frame(0, frame, 0, frame_time=0)
+                self.assertEqual([b["batch_size"] for b in result["executions"]], first_batches)
+                result = executor.process_frame(0, None, 1, frame_time=0.1)
+                self.assertEqual(result["executions"], [])
+                result = executor.process_frame(0, frame, 2, frame_time=0.2)
+                self.assertEqual(result["inferred_roi_ids"], ["fast"])
+                self.assertEqual(backend.batch_sizes, [*first_batches, 1])
+
+    def test_cross_roi_nms_preserves_overlapping_detections_of_different_classes(self):
+        executor, _ = self.make_executor(DynamicBatchROIInference, [])
+        detections = [
+            {"bbox": [10, 10, 30, 30], "confidence": 0.9, "class_id": 2},
+            {"bbox": [10, 10, 30, 30], "confidence": 0.8, "class_id": 2},
+            {"bbox": [10, 10, 30, 30], "confidence": 0.7, "class_id": 7},
+        ]
+        self.assertEqual(executor.merge_detections(detections), [detections[0], detections[2]])
 
     def test_full_frame_fallback_uses_a_single_item_batch(self):
         executor, backend = self.make_executor(DynamicBatchROIInference, [])

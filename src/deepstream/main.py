@@ -472,7 +472,10 @@ def main():
             PROJECT_ROOT / "runs" / "evd",
             config.get("inference", "mode", fallback="sequential").strip().lower(),
             config.getfloat("display", "fps", fallback=30),
+            resource_snapshot=resource_monitor.get_snapshot,
         )
+        if benchmark_report_enabled:
+            print("[BENCHMARK] Export disabled during EVD capture", flush=True)
 
     worker = PipelineWorker(manager, display, config, evidence)
 
@@ -528,7 +531,7 @@ def main():
 
         try:
 
-            if benchmark_report_enabled:
+            if benchmark_report_enabled and evidence is None:
 
                 resource_history = (
                     resource_monitor.get_history()

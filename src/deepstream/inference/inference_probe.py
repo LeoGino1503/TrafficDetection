@@ -14,6 +14,7 @@ gi.require_version("Gst", "1.0")
 
 from gi.repository import Gst
 
+from src.deepstream.monitoring.tracker_evidence import box_iou
 from src.deepstream.inference.metadata_adapter import UNTRACKED_OBJECT_ID
 from src.deepstream.inference.sequential_inference import TRAFFIC_LIGHT_CLASS_ID
 
@@ -39,6 +40,7 @@ class InferenceProbe:
 
         self.metrics_store = metrics_store
         self.evidence = evidence
+        self.first_output_received = False
 
         self.lock = RLock()
 
@@ -155,25 +157,13 @@ class InferenceProbe:
                 )
 
     @staticmethod
-    def box_iou(a, b):
-        intersection = (
-            max(0, min(a[2], b[2]) - max(a[0], b[0]))
-            * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-        )
-        if intersection == 0:
-            return 0.0
-        area_a = (a[2] - a[0]) * (a[3] - a[1])
-        area_b = (b[2] - b[0]) * (b[3] - b[1])
-        return intersection / (area_a + area_b - intersection)
-
-    @classmethod
-    def match_display_tracks(cls, held_boxes, candidates):
+    def match_display_tracks(held_boxes, candidates):
         matches = []
         for index, detection in enumerate(held_boxes):
             for class_id, bbox, track in candidates:
                 if class_id != detection["class_id"]:
                     continue
-                overlap = cls.box_iou(detection["bbox"], bbox)
+                overlap = box_iou(detection["bbox"], bbox)
                 if overlap >= 0.3:
                     matches.append((overlap, index, track))
 
@@ -584,8 +574,7 @@ class InferenceProbe:
                 f"Target={state['target_fps']:.2f} FPS | "
                 f"Actual={roi_stats['actual_fps']:.2f} FPS | "
                 f"Priority={state['priority']} | "
-                f"Batch={roi_metrics.get('batch_size', 0)} | "
-                f"Latency={roi_metrics.get('total_ms', 0):.2f} ms | "
+                f"ROI CPU={roi_metrics.get('roi_cpu_ms', 0):.2f} ms | "
                 f"Objects={roi_metrics.get('detection_count', 0)}",
                 flush=True
             )
@@ -602,60 +591,48 @@ class InferenceProbe:
     ):
 
         start_time = time.perf_counter()
+        arrival_ns = time.monotonic_ns()
+        frame_time = arrival_ns / 1_000_000_000
+        source_id = int(frame_meta.source_id)
+        frame_number = int(frame_meta.frame_num)
+        steady_state = self.first_output_received
 
-        source_id = int(
-            frame_meta.source_id
-        )
-
-        frame_number = int(
-            frame_meta.frame_num
-        )
-
-        frame_time = time.monotonic()
-
-        # ------------------------------------
-        # 1. Extract camera frame
-        # ------------------------------------
-
-        extraction_start = time.perf_counter()
-
-        frame = self.extract_frame(
-            gst_buffer,
-            frame_meta
-        )
-
-        extraction_ms = (
-            time.perf_counter()
-            - extraction_start
-        ) * 1000
-
-        frame_height, frame_width = (
-            frame.shape[:2]
-        )
-
-        # ------------------------------------
-        # 2. ROI inference
-        # ------------------------------------
+        planning_start = time.perf_counter()
+        plan = self.roi_inference.plan_rois(source_id, frame_number, frame_time)
+        planning_ms = (time.perf_counter() - planning_start) * 1000
 
         evidence_frame = None
         if self.evidence is not None and gst_buffer.pts != Gst.CLOCK_TIME_NONE:
+            nvds_pts = int(frame_meta.buf_pts)
             evidence_frame = self.evidence.new_frame(
-                source_id, frame_number, int(gst_buffer.pts), frame
+                source_id, frame_number, int(gst_buffer.pts), arrival_ns,
+                nvds_pts=None if nvds_pts == Gst.CLOCK_TIME_NONE else nvds_pts,
             )
 
-        result = (
-            self.roi_inference.process_frame(
-                source_id=source_id,
-                frame=frame,
-                frame_number=frame_number,
-                frame_time=frame_time,
-                evidence=evidence_frame
-            )
+        frame = None
+        extraction_ms = 0.0
+        if plan[0] or evidence_frame is not None:
+            extraction_start = time.perf_counter()
+            frame = self.extract_frame(gst_buffer, frame_meta)
+            extraction_ms = (time.perf_counter() - extraction_start) * 1000
+            frame_height, frame_width = frame.shape[:2]
+            if evidence_frame is not None:
+                evidence_frame.frame = frame
+                if not plan[0]:
+                    evidence_frame.add_overhead("debug_only_extraction", extraction_ms)
+                    extraction_ms = 0.0
+        else:
+            # NvDsFrameMeta source dimensions may differ from the mux output.
+            caps = self.probe_pad.get_current_caps().get_structure(0)
+            frame_width = caps.get_value("width")
+            frame_height = caps.get_value("height")
+
+        result = self.roi_inference.process_frame(
+            source_id, frame, frame_number, frame_time, evidence=evidence_frame, plan=plan
         )
-
-        # ------------------------------------
-        # 3. Attach detection metadata
-        # ------------------------------------
+        result["planning_ms"] = planning_ms
+        result["total_latency_ms"] += planning_ms
+        result["phase"] = "steady_state" if steady_state else "startup"
 
         metadata_start = time.perf_counter()
 
@@ -675,9 +652,14 @@ class InferenceProbe:
                 frame_meta=frame_meta,
                 result=tracking_result,
                 frame_width=frame_width,
-                frame_height=frame_height
+                frame_height=frame_height,
+                evidence=evidence_frame
             )
         )
+        if evidence_frame is not None:
+            evidence_frame.b_infer_done = bool(frame_meta.bInferDone)
+            evidence_frame.tracker_input_count = attached_count
+
         self.queue_display_detections(
             source_id, frame_number, result, frame_width, frame_height
         )
@@ -835,38 +817,6 @@ class InferenceProbe:
             return Gst.PadProbeReturn.DROP
 
         return Gst.PadProbeReturn.OK
-
-    def sum_metrics(*keys):
-
-        values = [
-            stage_metrics.get(key)
-            for key in keys
-        ]
-
-        if any(value is None for value in values):
-            return None
-
-        return sum(values)
-
-        stage_metrics.update({
-
-            "total_preprocess_ms": sum_metrics(
-                "extraction_ms",
-                "crop_ms",
-                "preprocess_ms"
-            ),
-
-            "total_inference_ms": sum_metrics(
-                "h2d_ms",
-                "gpu_inference_ms",
-                "d2h_ms"
-            ),
-
-            "total_postprocess_ms": sum_metrics(
-                "postprocess_ms",
-                "nms_ms"
-            )
-        })
 
     def publish_metrics(
         self,
@@ -1030,40 +980,25 @@ class InferenceProbe:
 
         stage_metrics["detection_latency_ms"] = (
             result.get("total_latency_ms")
-            if result.get("inference_count", 0) > 0
+            if result["inference_count"] > 0 and result["phase"] == "steady_state"
             else None
         )
 
-        roi_metrics = result.get(
-            "roi_metrics",
-            []
-        )
-
-        stage_keys = [
-            "rectangle_ms",
-            "crop_ms",
-            "preprocess_ms",
-            "h2d_ms",
-            "gpu_inference_ms",
-            "d2h_ms",
-            "backend_total_ms",
-            "postprocess_ms"
-        ]
-
-        for key in stage_keys:
-
-            values = [
-                metrics.get(key)
-                for metrics in roi_metrics
-            ]
-
-            if any(value is None for value in values):
-
-                stage_metrics[key] = None
-
-            else:
-
-                stage_metrics[key] = sum(values)
+        for rows, fields in (
+            (result["roi_metrics"], {
+                "rectangle_ms": "rectangle_ms", "crop_ms": "crop_ms",
+                "preprocess_ms": "preprocess_ms", "postprocess_ms": "postprocess_ms",
+            }),
+            (result["executions"], {
+                "h2d_ms": "h2d_ms", "gpu_inference_ms": "inference_ms",
+                "d2h_ms": "d2h_ms", "backend_total_ms": "total_ms",
+            }),
+        ):
+            for target, source in fields.items():
+                values = [row.get(source) for row in rows]
+                stage_metrics[target] = (
+                    None if any(value is None for value in values) else sum(values)
+                )
 
         # ========================================
         # Group standard pipeline stages

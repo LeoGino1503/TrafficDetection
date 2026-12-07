@@ -35,11 +35,14 @@ Khởi động lại tiến trình DeepStream sau khi đổi `mode`. Cấu hình
 
 ### Lưu minh chứng từng bước
 
-Đặt `[evidence] evidence-enabled = true` trong [configs/config.conf](configs/config.conf). Mỗi lần khởi động, DeepStream lưu một bộ minh chứng cho **1 giây video đầu tiên**, tính theo timestamp của frame tới bước suy luận. Mỗi frame có một thư mục con `frame-NNNN/` với ảnh đầu vào và ảnh của những bước thực sự chạy. Các frame không có ROI đến lịch vẫn có ảnh đầu vào và trạng thái `no_roi_due`. Frame bị giới hạn FPS hiển thị có trạng thái `fps_limit_drop`.
+Đặt `[evidence] evidence-enabled = true` trong [configs/config.conf](configs/config.conf). Mỗi lần chạy tạo một bộ minh chứng có dấu thời gian trong `runs/evd/dynamic_batch/` hoặc `runs/evd/sequential/`. Container cần mount `./runs:/app/runs`. Log `[EVIDENCE] Saved` in đường dẫn sau khi lưu xong.
 
-Đặt `[display] fps = 5` để giới hạn tốc độ hiển thị. Nếu đầu vào thực sự chạy ở 5 FPS, bộ minh chứng có khoảng 5 frame. Nếu camera gửi nhanh hơn, số ảnh đầu vào có thể nhiều hơn số ảnh đầu ra. `evidence.json` ghi số lượng frame ở từng bước, mốc thời gian, ROI và batch TensorRT, detection, track ID và thời gian xử lý. Khi thoát trước khi đủ 1 giây, báo cáo đánh dấu cửa sổ chưa hoàn tất.
+`startup-frame/` và mục `startup` trong `evidence.json` ghi thời gian khởi tạo engine, từng lượt warmup và frame đầu tiên. Sau khi nhận đầu ra đầu tiên, EVD ghi **1 giây video theo PTS** vào các thư mục `frame-NNNN/`. Mỗi frame ghi cả PTS và thời điểm đến inference probe theo đồng hồ monotonic. Khi thoát sớm, `window_complete` là `false`. Nếu camera gửi nhanh hơn giới hạn `[display] fps = 5`, số ảnh đầu vào có thể lớn hơn số ảnh đầu ra.
 
-Tùy theo `[inference] mode`, bộ minh chứng nằm trong thư mục có dấu thời gian dưới `runs/evd/dynamic_batch/` hoặc `runs/evd/sequential/`. Tạo lại container nếu container hiện tại chưa có mount `./runs:/app/runs`. Log `[EVIDENCE] Saved` in đường dẫn sau khi lưu xong.
+- `inference.roi_metrics` ghi thời gian xử lý CPU của từng ROI. `execution_index` liên kết ROI với `inference.executions`. Mỗi lượt TensorRT ghi đúng một lần các thời gian H2D, GPU, D2H và backend, cùng shape thực tế, batch size, danh sách ROI theo input slot và số ROI giả. Cấu hình profile min/opt/max và giới hạn thực tế của chế độ nằm trong `engine`.
+- `nvdcf_input` ghi `bInferDone` và các detection chuyển sang NvDCF. `tracking` ghi confidence, ID, box và thay đổi class quan sát được theo track ID. So sánh box và các cặp khác class có IoU từ 0.5 trở lên chỉ là đối chiếu hình học. Binding DeepStream 6.4 đang dùng không cung cấp trạng thái vòng đời từng track hoặc lý do từ chối liên kết.
+- `resources` là mẫu CPU, GPU, RAM và VRAM mới nhất có timestamp riêng. `evd_sync_overhead_ms` và `evd_writer_before_manifest_ms` ghi các phần chi phí thu thập và ghi ảnh. Để lấy benchmark thông thường, tắt EVD và bật `[benchmark] report-enabled`. Ứng dụng bỏ qua xuất benchmark khi bật EVD để tránh ảnh hưởng từ việc thu thập và ghi ảnh.
+- Khi không có ROI đến lịch, pipeline bỏ qua trích ảnh CPU tại inference probe trong chế độ thông thường. Trong cửa sổ EVD, frame đó vẫn có ảnh đầu vào và trạng thái `no_roi_due`. Frame bị giới hạn tốc độ hiển thị có trạng thái `fps_limit_drop`.
 
 ### Kết quả benchmark DeepStream
 
@@ -47,24 +50,26 @@ Bảng giữ nguyên số liệu trong báo cáo ngày 07/12/2026. Mỗi ô ghi 
 
 | Chỉ số | DeepStream `dynamic_batch` | DeepStream `sequential` | Normal |
 | --- | ---: | ---: | ---: |
-| Video FPS | 4.4 / 4.9 | 4.5 / 4.9 | 5.0 / 5.0 |
-| Detect FPS | 4.9 / 5.1 | 4.9 / 5.1 | 5.0 / 5.0 |
-| Thời gian 1 lần detect (ms) | 22.9 / 54.1 | 25.1 / 34.7 | 56.7 / 75.6 |
-| CPU tiến trình (%) | 22.7 / 42.3 | 29.4 / 42.2 | 15.2 / 16.4 |
-| CPU toàn máy (%) | 27.7 / 52.1 | 34.2 / 47.7 | 16.6 / 25.1 |
-| RAM tiến trình (MB) | 820.4 / 848.3 | 788.8 / 817.4 | 1510.1 / 1510.9 |
-| RAM toàn máy (%) | 46.7 / 49.7 | 44.6 / 45.0 | 51.2 / 51.4 |
-| GPU sử dụng (%) | 24.6 / 56.0 | 27.7 / 56.0 | 4.3 / 9.0 |
-| Bộ giải mã NVDEC (%) | 9.2 / 40.0 | 8.9 / 24.0 | 0.0 / 0.0 |
-| VRAM của tiến trình (MB) | 775.2 / 780.2 | 752.4 / 764.2 | 198.0 / 198.0 |
-| VRAM đã dùng (MB) | 1520.5 / 2104.4 | 1440.4 / 1505.5 | 897.1 / 952.4 |
-| Điện năng GPU (W) | 56.6 / 127.7 | 56.1 / 95.1 | 40.8 / 44.6 |
-| Nhiệt độ GPU (°C) | 58.1 / 60.0 | 57.4 / 58.0 | 56.3 / 57.0 |
-| Xung nhịp GPU (MHz) | 1809.0 / 1885.0 | 1821.0 / 1873.0 | 1607.0 / 1607.0 |
+| Video FPS | 4.7 / 4.9 | 4.4 / 4.9 | 5.0 / 5.0 |
+| Detect FPS | 4.9 / 5.1 | 4.7 / 5.1 | 5.0 / 5.0 |
+| Thời gian 1 lần detect (ms) | 20.0 / 48.0 | 29.7 / 31.2 | 56.7 / 75.6 |
+| CPU tiến trình (%) | 11.9 / 17.8 | 11.2 / 14.8 | 15.2 / 16.4 |
+| CPU toàn máy (%) | 13.8 / 27.0 | 12.6 / 19.2 | 16.6 / 25.1 |
+| RAM tiến trình (MB) | 827.1 / 853.1 | 765.5 / 816.9 | 1510.1 / 1510.9 |
+| RAM toàn máy (%) | 48.0 / 50.3 | 47.2 / 47.9 | 51.2 / 51.4 |
+| GPU sử dụng (%) | 14.7 / 36.0 | 11.5 / 27.0 | 4.3 / 9.0 |
+| Bộ giải mã NVDEC (%) | 10.3 / 40.0 | 8.1 / 20.0 | 0.0 / 0.0 |
+| VRAM của tiến trình (MB) | 778.3 / 780.2 | 728.9 / 764.2 | 198.0 / 198.0 |
+| VRAM đã dùng (MB) | 1641.5 / 1723.4 | 1521.7 / 1555.3 | 897.1 / 952.4 |
+| Điện năng GPU (W) | 47.2 / 86.1 | 43.5 / 65.5 | 40.8 / 44.6 |
+| Nhiệt độ GPU (°C) | 55.9 / 57.0 | 52.6 / 54.0 | 56.3 / 57.0 |
+| Xung nhịp GPU (MHz) | 1610.2 / 1771.0 | 1612.7 / 1771.0 | 1607.0 / 1607.0 |
 
-Thời gian detect trung bình thấp nhất ở `dynamic_batch` (22.9 ms), còn thời gian detect lớn nhất thấp nhất ở `sequential` (34.7 ms). Cột Normal ghi 56.7 ms trung bình và 75.6 ms lớn nhất.
+Trong lượt đo này, `dynamic_batch` có thời gian detect trung bình thấp hơn `sequential` (20.0 so với 29.7 ms) và giá trị lớn nhất cao hơn (48.0 so với 31.2 ms). CPU tiến trình lần lượt là **11.9 / 17.8%** và **11.2 / 14.8%**. Cột Normal ghi **15.2 / 16.4%**.
 
-Thời gian detect được tính trên frame có suy luận, từ khâu chọn và chuẩn bị ROI đến hậu xử lý và gộp kết quả. Báo cáo lấy một mẫu mỗi giây, nên max là giá trị lớn nhất trong các mẫu đã lấy. CSV này chỉ lưu số tổng hợp, vì vậy chưa xác định được batch size của mẫu 54.1 ms. Bật `[benchmark] report-enabled = true` để DeepStream xuất báo cáo khi thoát ứng dụng.
+CPU tiến trình được chuẩn hóa theo số CPU logic. Trong chế độ thông thường, inference probe chỉ trích ảnh sang CPU khi có ROI đến lịch detect. Thay đổi này giảm số lần chuyển RGBA sang BGR. Các số trong bảng đến từ các lượt chạy riêng, nên cần đo A/B trên cùng đầu vào để định lượng mức giảm do riêng thay đổi này.
+
+Thời gian detect được đo trên frame có suy luận sau khi pipeline đã nhận đầu ra đầu tiên. Giá trị lớn nhất là max của các mẫu lấy mỗi giây. CSV tổng hợp không lưu batch size của mẫu chậm nhất. Bật `[benchmark] report-enabled = true` và tắt `[evidence] evidence-enabled` để xuất báo cáo khi thoát ứng dụng.
 
 Các mục tiếp theo mô tả kiến trúc và cách chạy ứng dụng Python qua `main.py`.
 
