@@ -3,7 +3,6 @@
 import argparse
 import json
 import math
-import os
 import sys
 import time
 from collections import Counter
@@ -16,6 +15,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.configs.runtime import read_config
 from src.configs.settings import Settings
 from src.inference.inference_factory import InferenceFactory
 from src.inference.roi import InferenceROI
@@ -143,20 +143,17 @@ def summarize(records, name, bounds, classes):
 
 
 def run(args):
-    # Override only this process; source/model validation remains in Settings.
-    os.environ.update({
-        "MP4_ENABLED": "true", "MP4_PATH": str(args.video),
-        "MP4_OUTPUT_PATH": "", "TRACKING_ENABLED": "false",
-        "PYRLK": "false", "ROI_ENABLED": "false",
-    })
+    config = read_config()
+    config["mp4"].update({"enabled": "true", "path": str(args.video), "output-path": ""})
+    config["tracking"].update(enabled="false", pyrlk="false")
+    config["roi"]["enabled"] = "false"
     if args.backend:
-        os.environ["INFERENCE_BACKEND"] = args.backend
+        config["model"]["backend"] = args.backend
     if args.model:
-        os.environ["MODEL_FOLDER"] = str(args.model.parent)
-        os.environ["MODEL_NAME"] = args.model.name
+        config["model"].update(folder=str(args.model.parent), name=args.model.name)
     if args.imgsz is not None:
-        os.environ["IMGSZ"] = str(args.imgsz)
-    settings = Settings()
+        config["detection"]["image-size"] = str(args.imgsz)
+    settings = Settings(config)
     capture = cv2.VideoCapture(str(args.video))
     writer = None
     try:
@@ -166,7 +163,7 @@ def run(args):
         box = select_roi(first) if args.select_roi else args.roi or settings.roi_box
         roi = InferenceROI(True, box)
         if roi.box == (0.0, 0.0, 1.0, 1.0):
-            raise ValueError("Choose a smaller road ROI with --select-roi, --roi X1 Y1 X2 Y2, or ROI_BOX")
+            raise ValueError("Choose a smaller road ROI with --select-roi, --roi X1 Y1 X2 Y2, or [roi] box in configs/config.conf")
         bounds = roi.pixel_bounds(first.shape)
         fps = float(capture.get(cv2.CAP_PROP_FPS))
         if not math.isfinite(fps) or fps <= 0:

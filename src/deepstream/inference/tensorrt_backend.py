@@ -13,11 +13,12 @@ class TensorRTBackend:
 
     def __init__(
         self,
-        engine_path="/app/models/yolo26n_dynamic_fp32.engine",
+        engine_path="/app/models/yolo26s_dynamic_fp32.engine",
         input_width=640,
         input_height=640,
         gpu_id=0,
-        conf_threshold=0.25
+        conf_threshold=0.25,
+        dynamic_batch=False
     ):
 
         self.engine_path = Path(engine_path)
@@ -27,6 +28,8 @@ class TensorRTBackend:
 
         self.gpu_id = gpu_id
         self.conf_threshold = conf_threshold
+        self.dynamic_batch = dynamic_batch
+        self.max_batch_size = 1
 
         self.input_shape = (
             1,
@@ -218,40 +221,37 @@ class TensorRTBackend:
             )
         )
 
-        # Dynamic input shape
+        self.has_dynamic_shape = -1 in original_shape
+        if self.has_dynamic_shape:
+            if self.dynamic_batch:
+                minimum, _, maximum = self.engine.get_profile_shape(0, self.input_index)
+                if minimum[0] != 1:
+                    raise RuntimeError(
+                        "Dynamic ROI batching without padding requires a TensorRT profile "
+                        f"with minimum batch size 1, got {minimum[0]}"
+                    )
+                self.max_batch_size = maximum[0]
 
-        if -1 in original_shape:
-
-            success = self.context.set_binding_shape(
-                self.input_index,
-                self.input_shape
-            )
-
-            if not success:
-
-                raise RuntimeError(
-                    f"Cannot set input shape: "
-                    f"{self.input_shape}"
-                )
-
+            # Allocate reusable buffers for the largest batch at the configured image size.
+            self.set_input_shape((self.max_batch_size, *self.input_shape[1:]))
         elif original_shape != self.input_shape:
-
             raise RuntimeError(
-                f"Engine input={original_shape}, "
-                f"requested={self.input_shape}"
-            )
-
-        if not self.context.all_binding_shapes_specified:
-
-            raise RuntimeError(
-                "Binding shapes are incomplete"
+                f"Engine input={original_shape}, requested={self.input_shape}"
             )
 
         print(
-            f"[TensorRT] Input shape: "
-            f"{self.input_shape}",
+            f"[TensorRT] Input shape: {self.input_shape} | "
+            f"Max batch size: {self.max_batch_size}",
             flush=True
         )
+
+    def set_input_shape(self, shape):
+        if tuple(self.context.get_binding_shape(self.input_index)) != shape:
+            if not self.context.set_binding_shape(self.input_index, shape):
+                raise RuntimeError(f"Cannot set TensorRT input shape: {shape}")
+
+        if not self.context.all_binding_shapes_specified:
+            raise RuntimeError("TensorRT binding shapes are incomplete")
 
     # ========================================
     # ALLOCATE REUSABLE BUFFERS
@@ -314,9 +314,6 @@ class TensorRTBackend:
             )
 
             self.buffers[index] = {
-                "name": name,
-                "shape": shape,
-                "dtype": dtype,
                 "host": host_buffer,
                 "device": device_buffer
             }
@@ -344,7 +341,7 @@ class TensorRTBackend:
     # YOLO26 POSTPROCESSING
     # ========================================
 
-    def postprocess(self, output):
+    def postprocess(self, output, *, conf_threshold=None):
 
         output = np.asarray(output)
 
@@ -372,9 +369,12 @@ class TensorRTBackend:
                 "Expected [1, N, 6] or [N, 6]."
             )
 
+        if conf_threshold is None:
+            conf_threshold = self.conf_threshold
+
         valid_mask = (
             np.isfinite(output).all(axis=1)
-            & (output[:, 4] >= self.conf_threshold)
+            & (output[:, 4] >= conf_threshold)
         )
 
         output = output[valid_mask]
@@ -426,9 +426,32 @@ class TensorRTBackend:
     # INFERENCE
     # ========================================
 
-    def infer(self, tensor):
+    def infer(self, tensor, *, conf_threshold=None):
 
+        if tuple(tensor.shape) != self.input_shape:
+            raise ValueError(
+                f"Invalid tensor shape: {tensor.shape}. Expected {self.input_shape}"
+            )
+        return self._infer(tensor, [conf_threshold])[0]
+
+    def infer_batch(self, tensor, *, conf_thresholds):
+        return self._infer(tensor, conf_thresholds)
+
+    def _infer(self, tensor, conf_thresholds):
         start_time = time.perf_counter()
+        shape = tuple(tensor.shape)
+        if (
+            len(shape) != 4
+            or shape[1:] != self.input_shape[1:]
+            or not 1 <= shape[0] <= self.max_batch_size
+        ):
+            raise ValueError(
+                f"Invalid tensor shape: {shape}. Expected batch 1–{self.max_batch_size} "
+                f"with sample shape {self.input_shape[1:]}"
+            )
+        batch_size = shape[0]
+        if len(conf_thresholds) != batch_size:
+            raise ValueError("Expected one confidence threshold per batch item")
 
         with self.lock:
 
@@ -438,33 +461,33 @@ class TensorRTBackend:
                     "TensorRT backend is closed"
                 )
 
-            if tuple(tensor.shape) != self.input_shape:
-
-                raise ValueError(
-                    f"Invalid tensor shape: "
-                    f"{tensor.shape}. "
-                    f"Expected {self.input_shape}"
-                )
-
             self.cuda_context.push()
 
             try:
+                if self.has_dynamic_shape:
+                    self.set_input_shape(shape)
 
-                input_buffer = self.buffers[
-                    self.input_index
-                ]
+                input_buffer = self.buffers[self.input_index]
+                input_host = input_buffer["host"][:tensor.size]
+                # Match the engine binding dtype, as in single-ROI inference.
+                np.copyto(input_host, tensor.ravel(), casting="unsafe")
 
-                tensor = np.ascontiguousarray(
-                    tensor,
-                    dtype=input_buffer["dtype"]
-                )
-
-                # Copy tensor into reusable pinned memory
-
-                np.copyto(
-                    input_buffer["host"],
-                    tensor.ravel()
-                )
+                output_index = self.output_indices[0]
+                output_buffer = self.buffers[output_index]
+                output_shape = tuple(self.context.get_binding_shape(output_index))
+                if (
+                    any(dim <= 0 for dim in output_shape)
+                    or math.prod(output_shape) > output_buffer["host"].size
+                ):
+                    raise RuntimeError(f"Invalid TensorRT output shape: {output_shape}")
+                if len(output_shape) == 2 and batch_size == 1 and output_shape[-1] == 6:
+                    output_shape = (1, *output_shape)
+                if len(output_shape) != 3 or output_shape[0] != batch_size or output_shape[-1] != 6:
+                    raise RuntimeError(
+                        f"Expected TensorRT output [{batch_size}, N, 6], got {output_shape}"
+                    )
+                # Slices of pinned buffers limit transfers to the current batch.
+                output_host = output_buffer["host"][:math.prod(output_shape)]
 
                 self.event_start.record(
                     self.stream
@@ -476,7 +499,7 @@ class TensorRTBackend:
 
                 cuda.memcpy_htod_async(
                     input_buffer["device"],
-                    input_buffer["host"],
+                    input_host,
                     self.stream
                 )
 
@@ -509,23 +532,17 @@ class TensorRTBackend:
                 # Device -> Host
                 # -------------------------------
 
-                for index in self.output_indices:
-
-                    output_buffer = (
-                        self.buffers[index]
-                    )
-
-                    cuda.memcpy_dtoh_async(
-                        output_buffer["host"],
-                        output_buffer["device"],
-                        self.stream
-                    )
+                cuda.memcpy_dtoh_async(
+                    output_host,
+                    output_buffer["device"],
+                    self.stream
+                )
 
                 self.event_d2h.record(
                     self.stream
                 )
 
-                # Wait for current ROI inference
+                # Wait for current inference
 
                 self.stream.synchronize()
 
@@ -545,19 +562,12 @@ class TensorRTBackend:
                     self.event_d2h
                 )
 
-                output_index = self.output_indices[0]
-
-                output_buffer = (
-                    self.buffers[output_index]
-                )
-
-                output = output_buffer["host"].reshape(
-                    output_buffer["shape"]
-                )
-
-                detections = self.postprocess(
-                    output
-                )
+                detections = [
+                    self.postprocess(sample, conf_threshold=threshold)
+                    for sample, threshold in zip(
+                        output_host.reshape(output_shape), conf_thresholds
+                    )
+                ]
 
                 total_ms = (
                     time.perf_counter() - start_time
@@ -573,6 +583,10 @@ class TensorRTBackend:
                 }
 
                 return detections
+
+            except Exception:
+                self.stream.synchronize()
+                raise
 
             finally:
 

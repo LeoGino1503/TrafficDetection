@@ -28,7 +28,8 @@ class BenchmarkReport:
 
     def __init__(
         self,
-        reports_dir="/app/reports"
+        reports_dir="/app/reports",
+        template_file="report_Compare_DeepStream_Normal_template.csv"
     ):
 
         self.reports_dir = Path(reports_dir)
@@ -40,7 +41,7 @@ class BenchmarkReport:
 
         self.template_path = (
             self.reports_dir
-            / "report_Compare_DeepStream_Normal_template.csv"
+            / template_file
         )
 
         if not self.template_path.is_file():

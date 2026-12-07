@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 DEFAULT_ROI_FPS = 5.0
+DEFAULT_NEW_ROI_FPS = 1.0
 DEFAULT_ROI_PRIORITY = 2
 
 class ROIManager:
@@ -50,6 +51,25 @@ class ROIManager:
 
             for roi in self.rois:
 
+                for setting, maximum in (
+                    ("conf_thresh", 1),
+                    ("bbox_hold_seconds", float("inf")),
+                ):
+                    values = roi.get(setting, {})
+                    if not isinstance(values, dict) or any(
+                        not class_id.isascii()
+                        or not class_id.isdecimal()
+                        or (class_id != "0" and class_id.startswith("0"))
+                        or type(value) not in (int, float)
+                        or not 0 <= value <= maximum
+                        or value == float("inf")
+                        for class_id, value in values.items()
+                    ):
+                        raise ValueError(
+                            f"Invalid {setting} for ROI {roi['id']}. "
+                            "Expected class IDs mapped to valid numeric values."
+                        )
+
                 roi.setdefault(
                     "target_fps",
                     DEFAULT_ROI_FPS
@@ -61,6 +81,7 @@ class ROIManager:
                 )
 
                 roi.setdefault("enabled", True)
+                roi.setdefault("tracking", True)
 
     def save(self):
 
@@ -87,7 +108,7 @@ class ROIManager:
     def add(
         self,
         points,
-        target_fps=DEFAULT_ROI_FPS,
+        target_fps=DEFAULT_NEW_ROI_FPS,
         priority=DEFAULT_ROI_PRIORITY
     ):
 
@@ -117,6 +138,7 @@ class ROIManager:
             "id": uuid.uuid4().hex[:8],
             "name": f"ROI {uuid.uuid4().hex[:4]}",
             "enabled": True,
+            "tracking": True,
             "target_fps": min(
                 float(target_fps),
                 self.source_fps

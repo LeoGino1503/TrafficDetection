@@ -10,9 +10,6 @@ from src.deepstream.inference.tensorrt_backend import (
 def main():
 
     backend = TensorRTBackend(
-        engine_path=(
-            "/app/models/yolo26n_dynamic_fp32.engine"
-        ),
         input_width=640,
         input_height=640,
         gpu_id=0,

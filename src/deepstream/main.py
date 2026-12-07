@@ -9,6 +9,7 @@ gi.require_version("Gst", "1.0")
 
 from gi.repository import Gst, GLib
 
+from src.configs.runtime import PROJECT_ROOT, read_config
 from src.deepstream.pipeline import DeepStreamPipeline
 
 from src.deepstream.roi.roi_manager import ROIManager
@@ -31,7 +32,9 @@ from src.deepstream.monitoring.benchmark_report import (
 
 class PipelineWorker:
 
-    def __init__(self, manager, display):
+    def __init__(self, manager, display, config=None):
+
+        self.config = config
 
         self.manager = manager
         self.display = display
@@ -67,7 +70,8 @@ class PipelineWorker:
         print("[PIPELINE] Creating pipeline", flush=True)
 
         self.app = DeepStreamPipeline(
-            roi_manager=self.manager
+            roi_manager=self.manager,
+            config=self.config
         )
 
         self.app.display = self.display
@@ -428,11 +432,18 @@ class PipelineWorker:
 
 def main():
 
+    config = read_config()
+
     Gst.init(None)
 
-    manager = ROIManager()
+    manager = ROIManager(
+        config_path=PROJECT_ROOT / config.get("roi", "config-file", fallback="configs/rois.json")
+    )
 
-    display = OpenCVDisplay(manager)
+    display = OpenCVDisplay(
+        manager,
+        display_fps=config.getint("display", "fps", fallback=30)
+    )
 
     metrics_store = MetricsStore(
         fps_window=5.0
@@ -440,13 +451,11 @@ def main():
 
     resource_monitor = ResourceMonitor(
         gpu_id=0,
-        sample_interval=1.0,
+        sample_interval=config.getfloat("benchmark", "sample-interval", fallback=1.0),
         history_seconds=1800
     )
 
-    benchmark_report = BenchmarkReport(
-        reports_dir="/app/reports"
-    )
+    benchmark_report_enabled = config.getboolean("benchmark", "report-enabled", fallback=True)
 
     display.initialize_monitoring(
         metrics_store=metrics_store,
@@ -455,7 +464,8 @@ def main():
 
     worker = PipelineWorker(
         manager,
-        display
+        display,
+        config
     )
 
     display.is_applying = True
@@ -510,28 +520,36 @@ def main():
 
         try:
 
-            resource_history = (
-                resource_monitor.get_history()
-            )
+            if benchmark_report_enabled:
 
-            performance_history = (
-                metrics_store.get_performance_history()
-            )
-
-            if resource_history and performance_history:
-
-                benchmark_report.export(
-                    resource_history=resource_history,
-                    performance_history=performance_history,
-                    column="On DeepStream"
+                resource_history = (
+                    resource_monitor.get_history()
                 )
 
-            else:
-
-                print(
-                    "[BENCHMARK] No benchmark data available",
-                    flush=True
+                performance_history = (
+                    metrics_store.get_performance_history()
                 )
+
+                if resource_history and performance_history:
+
+                    BenchmarkReport(
+                        reports_dir=PROJECT_ROOT / config.get("benchmark", "reports-dir", fallback="reports"),
+                        template_file=config.get(
+                            "benchmark", "template-file",
+                            fallback="report_Compare_DeepStream_Normal_template.csv"
+                        )
+                    ).export(
+                        resource_history=resource_history,
+                        performance_history=performance_history,
+                        column="On DeepStream"
+                    )
+
+                else:
+
+                    print(
+                        "[BENCHMARK] No benchmark data available",
+                        flush=True
+                    )
 
         except Exception as error:
 

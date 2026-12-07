@@ -1,4 +1,4 @@
-import os
+from configparser import ConfigParser
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -34,23 +34,22 @@ class ROITests(unittest.TestCase):
         self.assertEqual(cropped.shape, (51, 101, 3))
         self.assertEqual(offset, (50, 25))
 
-    def test_settings_parse_roi_without_touching_local_env(self):
-        with (
-            patch.dict(os.environ, {"ROI_ENABLED": "True", "ROI_BOX": "0.1, 0.2, 0.9, 1"}, clear=True),
-            patch("src.configs.settings.load_dotenv"),
-            patch.object(Settings, "validate"),
-        ):
-            settings = Settings()
+    def test_settings_parse_roi_from_config(self):
+        config = ConfigParser(interpolation=None)
+        config.read_string("[roi]\nenabled = True\nbox = 0.1, 0.2, 0.9, 1")
+        with patch("src.configs.settings.get_rtsp_url"), patch.object(Settings, "validate"):
+            settings = Settings(config)
         self.assertTrue(settings.roi_enabled)
         self.assertEqual(settings.roi_box, (0.1, 0.2, 0.9, 1.0))
 
     def test_settings_rejects_invalid_roi_switch(self):
+        config = ConfigParser(interpolation=None)
+        config.read_string("[roi]\nenabled = yes")
         with (
-            patch.dict(os.environ, {"ROI_ENABLED": "yes"}, clear=True),
-            patch("src.configs.settings.load_dotenv"),
+            patch("src.configs.settings.get_rtsp_url"),
             self.assertRaisesRegex(ValueError, "ROI_ENABLED"),
         ):
-            Settings()
+            Settings(config)
 
 
 class ROIBackendTests(unittest.TestCase):

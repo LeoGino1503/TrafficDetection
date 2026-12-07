@@ -1,6 +1,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 from math import hypot
+from typing import Optional
 
 
 @dataclass
@@ -18,6 +19,8 @@ class TrackState:
     outside_frames: int = 0
 
     last_position: tuple = None
+    rendered_points: Optional[tuple] = None
+    movement_frames: int = 0
 
 
 class TrailManager:
@@ -30,6 +33,7 @@ class TrailManager:
         missing_retention_frames=60,
         outside_confirm_frames=3,
         screen_margin=20,
+        movement_confirm_frames=1,
     ):
 
         self.max_points = max_points
@@ -45,6 +49,7 @@ class TrailManager:
         )
 
         self.screen_margin = screen_margin
+        self.movement_confirm_frames = movement_confirm_frames
 
         self.tracks = {}
 
@@ -96,28 +101,26 @@ class TrailManager:
         )
 
         state.smoothed_position = smoothed_point
-
-        # Distance-based sampling
-        if not state.trail_points:
-
-            state.trail_points.append(smoothed_point)
-
-        else:
-
-            last_point = state.trail_points[-1]
-
-            distance = self.distance(
-                last_point,
-                smoothed_point
-            )
-
-            if distance >= self.min_distance:
-
-                state.trail_points.append(
-                    smoothed_point
-                )
-
         state.last_position = point
+
+        # Compare against the last accepted point so slow movement can build up.
+        if not state.trail_points:
+            state.trail_points.append(smoothed_point)
+            return state
+
+        last_point = state.trail_points[-1]
+        if (
+            self.distance(last_point, smoothed_point) < self.min_distance
+            or self.distance(last_point, point) < self.min_distance
+        ):
+            state.movement_frames = 0
+            return state
+
+        state.movement_frames += 1
+        if state.movement_frames >= self.movement_confirm_frames:
+            state.trail_points.append(smoothed_point)
+            state.rendered_points = None
+            state.movement_frames = 0
 
         return state
 
@@ -141,6 +144,7 @@ class TrailManager:
             state.missing_frames = (
                 frame_num - state.last_seen_frame
             )
+            state.movement_frames = 0
 
             if (
                 state.missing_frames

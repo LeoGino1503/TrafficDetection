@@ -1,3 +1,5 @@
+import time
+
 import cv2
 import numpy as np
 
@@ -15,7 +17,13 @@ class OpenCVDisplay:
     BUTTON_SPACING = 8
     MARGIN = 15
 
-    def __init__(self, roi_manager):
+    def __init__(self, roi_manager, display_fps=30):
+
+        if display_fps <= 0:
+            raise ValueError("DISPLAY_FPS must be greater than 0")
+
+        self.frame_interval = 1.0 / display_fps
+        self.next_render_at = 0.0
 
         self.roi_manager = roi_manager
         self.is_applying = False
@@ -32,7 +40,7 @@ class OpenCVDisplay:
         self.apply_requested = False
 
         self.message = ""
-        self.message_frames = 0
+        self.message_until = 0.0
 
         self.latest_frame = None
         self.frame_lock = Lock()
@@ -108,7 +116,7 @@ class OpenCVDisplay:
     def notify(self, message):
 
         self.message = message
-        self.message_frames = 120
+        self.message_until = time.monotonic() + 4.0
 
     # =========================================
     # Draw button icons
@@ -586,7 +594,7 @@ class OpenCVDisplay:
     # Main display
     # =========================================
 
-    def render(self):
+    def _render_frame(self, now):
 
         with self.frame_lock:
 
@@ -619,7 +627,7 @@ class OpenCVDisplay:
         self.draw_preview(canvas)
         self.draw_toolbar(canvas)
 
-        if self.message_frames > 0:
+        if now < self.message_until:
 
             cv2.putText(
                 canvas,
@@ -631,8 +639,6 @@ class OpenCVDisplay:
                 2,
                 cv2.LINE_AA
             )
-
-            self.message_frames -= 1
 
         if self.is_applying:
             cv2.putText(
@@ -667,6 +673,14 @@ class OpenCVDisplay:
         if has_frame and self.metrics_store is not None:
 
             self.metrics_store.sample_performance()
+
+    def render(self):
+
+        now = time.monotonic()
+
+        if now >= self.next_render_at:
+            self.next_render_at = now + self.frame_interval
+            self._render_frame(now)
 
         key = cv2.waitKey(1) & 0xFF
 

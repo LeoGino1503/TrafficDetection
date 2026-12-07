@@ -14,3 +14,4 @@ data/roi_ab/
 *.mp4
 *.onnx
 /deepstream-yolo26/DeepStream-Yolo/
+/reports/*.csv

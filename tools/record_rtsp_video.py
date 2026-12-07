@@ -1,14 +1,18 @@
 import argparse
-import os
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-from dotenv import load_dotenv
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.configs.runtime import get_rtsp_url, read_config
+
 OUTPUT_DIR = PROJECT_ROOT / "data" / "video"
 
 
@@ -90,7 +94,7 @@ def record_video(rtsp_url, duration, output_path=None, fps=30):
 
 
 def main():
-    load_dotenv(PROJECT_ROOT / ".env")
+    config = read_config()
 
     parser = argparse.ArgumentParser(
         description="Record an RTSP stream at the configured display FPS"
@@ -109,7 +113,7 @@ def main():
     )
     parser.add_argument(
         "--rtsp-url",
-        default=os.getenv("RTSP_URL"),
+        default=get_rtsp_url(),
         help="RTSP URL (default: RTSP_URL from .env)"
     )
 
@@ -122,7 +126,7 @@ def main():
         parser.error("RTSP URL is required; set RTSP_URL or use --rtsp-url")
 
     try:
-        display_fps = int(os.getenv("DISPLAY_FPS", "30"))
+        display_fps = config.getint("display", "fps", fallback=30)
     except ValueError:
         parser.error("DISPLAY_FPS must be a positive integer")
     if display_fps <= 0:

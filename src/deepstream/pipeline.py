@@ -1,12 +1,13 @@
-import os
-
 import gi
 
 gi.require_version("Gst", "1.0")
 
 from gi.repository import Gst, GLib
 
+from src.configs.runtime import get_rtsp_url, read_config
 from src.deepstream.probes.tracker_probe import tracker_probe
+from src.deepstream.tracker.trail_manager import TrailManager
+from src.deepstream.visualization.osd_renderer import trail_display_probe
 
 import cv2
 import numpy as np
@@ -27,8 +28,10 @@ from src.deepstream.inference.tensorrt_backend import (
     TensorRTBackend
 )
 
+from src.deepstream.inference.dynamic_batch_inference import DynamicBatchROIInference
 from src.deepstream.inference.sequential_inference import (
-    SequentialROIInference
+    SequentialROIInference,
+    TRAFFIC_LIGHT_CLASS_ID
 )
 
 from src.deepstream.inference.metadata_adapter import (
@@ -46,7 +49,9 @@ import pyds
 
 class DeepStreamPipeline:
 
-    def __init__(self, roi_manager):
+    def __init__(self, roi_manager, config=None):
+
+        self.config = read_config() if config is None else config
 
         Gst.init(None)
 
@@ -58,7 +63,7 @@ class DeepStreamPipeline:
 
         self.elements = {}
 
-        self.rtsp_url = os.getenv("RTSP_URL")
+        self.rtsp_url = get_rtsp_url()
 
         self.source_sink_pad = None
         self.source_linked = False
@@ -71,7 +76,7 @@ class DeepStreamPipeline:
 
         self.inference_backend = None
 
-        self.sequential_inference = None
+        self.roi_inference = None
 
         self.metadata_adapter = None
 
@@ -82,6 +87,28 @@ class DeepStreamPipeline:
         self.tracking_timestamps = {}
 
         self.tracking_metrics_lock = RLock()
+        self.trail_manager = TrailManager(
+            min_distance=15,
+            movement_confirm_frames=2,
+            # Allow tracks to return after NvDCF's 75-frame shadow window.
+            missing_retention_frames=90
+        )
+
+        self.display_fps = self.config.getfloat("display", "fps", fallback=30)
+        self.display_pipeline_fps_limit = self.config.getboolean(
+            "display", "pipeline-fps-limit", fallback=True
+        )
+
+        self.display_interval = (
+            1.0 / self.display_fps
+            if self.display_fps > 0
+            else 0.0
+        )
+
+        self.next_display_time = None
+
+        self.display_passed_frames = 0
+        self.display_dropped_frames = 0
 
         if not self.rtsp_url:
             raise RuntimeError(
@@ -245,47 +272,13 @@ class DeepStreamPipeline:
         )
 
         print(
-            "[INFERENCE] YOLO26n configured",
+            "[INFERENCE] YOLO26s configured",
             flush=True
         )
 
         return pgie
 
     # ==========================================
-    # NVDCF TRACKER
-    # ==========================================
-
-    def create_sink(self):
-
-        sink_type = os.getenv(
-            "DEEPSTREAM_SINK",
-            "nveglglessink"
-        )
-
-        sink = self.create_element(
-            sink_type,
-            "video-sink"
-        )
-
-        self.set_property_safe(sink, "sync", False)
-        self.set_property_safe(sink, "qos", False)
-        self.set_property_safe(sink, "async", False)
-
-        if sink_type == "nveglglessink":
-
-            # Display window size
-            self.set_property_safe(sink, "window-width", 1280)
-            self.set_property_safe(sink, "window-height", 720)
-
-            # Display window position
-            self.set_property_safe(sink, "window-x", 0)
-            self.set_property_safe(sink, "window-y", 0)
-
-        print(f"[SINK] Using {sink_type}", flush=True)
-
-        return sink
-
-        # ==========================================
     # NVDCF TRACKER
     # ==========================================
 
@@ -345,10 +338,7 @@ class DeepStreamPipeline:
 
     def create_sink(self):
 
-        sink_type = os.getenv(
-            "DEEPSTREAM_SINK",
-            "nveglglessink"
-        )
+        sink_type = self.config.get("deepstream", "sink", fallback="nveglglessink")
 
         sink = self.create_element(
             sink_type,
@@ -571,6 +561,16 @@ class DeepStreamPipeline:
                         tracking_ms
                     )
 
+                if self.inference_probe is not None:
+                    detect_frame = (
+                        self.inference_probe.traffic_light_diagnostic_frames
+                        .get(key[0])
+                    )
+                    if detect_frame is not None and key[1] in (
+                        detect_frame, detect_frame + 1
+                    ):
+                        self.log_traffic_light_tracker_output(frame_meta)
+
                 frame_list = frame_list.next
 
             except StopIteration:
@@ -590,6 +590,33 @@ class DeepStreamPipeline:
 
         return Gst.PadProbeReturn.OK
 
+    def log_traffic_light_tracker_output(self, frame_meta):
+
+        boxes = []
+        obj_list = frame_meta.obj_meta_list
+        while obj_list is not None:
+            try:
+                obj = pyds.NvDsObjectMeta.cast(obj_list.data)
+                if int(obj.class_id) == TRAFFIC_LIGHT_CLASS_ID:
+                    rect = obj.rect_params
+                    boxes.append((
+                        int(obj.object_id),
+                        round(float(rect.left), 1),
+                        round(float(rect.top), 1),
+                        round(float(rect.width), 1),
+                        round(float(rect.height), 1)
+                    ))
+                obj_list = obj_list.next
+            except StopIteration:
+                break
+
+        print(
+            f"[TRAFFIC LIGHT] source={frame_meta.source_id} "
+            f"frame={frame_meta.frame_num} "
+            f"after_tracker(id,x,y,w,h)={boxes}",
+            flush=True
+        )
+
     # ==========================================
     # CUSTOM PAD PROBE
     # ==========================================
@@ -606,7 +633,7 @@ class DeepStreamPipeline:
         probe_id = src_pad.add_probe(
             Gst.PadProbeType.BUFFER,
             tracker_probe,
-            None
+            (self.trail_manager, self.inference_probe)
         )
 
         if not probe_id:
@@ -624,10 +651,17 @@ class DeepStreamPipeline:
         if self.inference_probe is not None:
             return
 
-        print(
-            "[PIPELINE] Initializing Sequential ROI Inference",
-            flush=True
-        )
+        mode = self.config.get("inference", "mode", fallback="sequential").strip().lower()
+        strategies = {
+            "sequential": SequentialROIInference,
+            "dynamic_batch": DynamicBatchROIInference,
+        }
+        if mode not in strategies:
+            raise ValueError("[inference] mode must be sequential or dynamic_batch")
+
+        input_width = self.config.getint("inference", "input-width", fallback=640)
+        input_height = self.config.getint("inference", "input-height", fallback=640)
+        print(f"[PIPELINE] Initializing ROI inference: {mode}", flush=True)
 
         # ========================================
         # 1. ROI Scheduler
@@ -648,13 +682,11 @@ class DeepStreamPipeline:
         # ========================================
 
         self.inference_backend = TensorRTBackend(
-            engine_path=(
-                "/app/models/yolo26n_dynamic_fp32.engine"
-            ),
-            input_width=640,
-            input_height=640,
+            input_width=input_width,
+            input_height=input_height,
             gpu_id=0,
-            conf_threshold=0.1
+            conf_threshold=0.1,
+            dynamic_batch=mode == "dynamic_batch"
         )
 
         try:
@@ -664,17 +696,17 @@ class DeepStreamPipeline:
             )
 
             # ========================================
-            # 3. Sequential ROI Inference
+            # 3. ROI Inference
             # ========================================
 
-            self.sequential_inference = SequentialROIInference(
+            self.roi_inference = strategies[mode](
                 roi_manager=self.roi_manager,
                 roi_scheduler=self.roi_scheduler,
                 inference_backend=self.inference_backend,
-                input_width=640,
-                input_height=640,
+                input_width=input_width,
+                input_height=input_height,
                 conf_threshold=0.25,
-                nms_threshold=0.45
+                nms_threshold=0.5
             )
 
             # ========================================
@@ -693,7 +725,7 @@ class DeepStreamPipeline:
 
             self.inference_probe = InferenceProbe(
 
-                sequential_inference=self.sequential_inference,
+                roi_inference=self.roi_inference,
 
                 metadata_adapter=self.metadata_adapter,
 
@@ -713,7 +745,7 @@ class DeepStreamPipeline:
             raise
 
         print(
-            "[PIPELINE] Sequential ROI Inference initialized",
+            f"[PIPELINE] ROI inference initialized: {mode}",
             flush=True
         )
 
@@ -822,6 +854,8 @@ class DeepStreamPipeline:
 
         # Tracking and trail metadata
         self.attach_tracker_probe(tracker)
+
+        self.attach_display_fps_probe(osd)
 
         # ========================================
         # 7. Build completed
@@ -1008,13 +1042,12 @@ class DeepStreamPipeline:
             "display-caps"
         )
 
+        width = self.config.getint("display", "width", fallback=1280)
+        height = self.config.getint("display", "height", fallback=720)
         capsfilter.set_property(
             "caps",
             Gst.Caps.from_string(
-                "video/x-raw,"
-                "format=RGBA,"
-                "width=1280,"
-                "height=720"
+                f"video/x-raw,format=RGBA,width={width},height={height}"
             )
         )
 
@@ -1203,7 +1236,7 @@ class DeepStreamPipeline:
 
             self.inference_backend = None
 
-        self.sequential_inference = None
+        self.roi_inference = None
 
         self.metadata_adapter = None
 
@@ -1241,3 +1274,84 @@ class DeepStreamPipeline:
             flush=True
         )
 
+    def display_fps_probe_callback(
+        self,
+        pad,
+        info,
+        user_data=None
+    ):
+
+        if not self.display_pipeline_fps_limit:
+            return Gst.PadProbeReturn.OK
+
+        if self.display_interval <= 0:
+            return Gst.PadProbeReturn.OK
+
+        gst_buffer = info.get_buffer()
+
+        if gst_buffer is None:
+            return Gst.PadProbeReturn.OK
+
+        now = time.monotonic()
+
+        # First frame
+        if self.next_display_time is None:
+
+            self.next_display_time = (
+                now + self.display_interval
+            )
+
+            self.display_passed_frames += 1
+
+            return Gst.PadProbeReturn.OK
+
+        # Drop frames before display deadline
+        if now < self.next_display_time:
+
+            self.display_dropped_frames += 1
+
+            return Gst.PadProbeReturn.DROP
+
+        # Advance schedule without accumulating drift
+        elapsed = now - self.next_display_time
+
+        skipped_intervals = (
+            int(elapsed / self.display_interval) + 1
+        )
+
+        self.next_display_time += (
+            skipped_intervals * self.display_interval
+        )
+
+        self.display_passed_frames += 1
+
+        return Gst.PadProbeReturn.OK
+
+    def attach_display_fps_probe(self, osd):
+
+        sink_pad = osd.get_static_pad("sink")
+
+        if sink_pad is None:
+
+            raise RuntimeError(
+                "Cannot get nvdsosd sink pad"
+            )
+
+        self.display_fps_probe_id = (
+            sink_pad.add_probe(
+                Gst.PadProbeType.BUFFER,
+                self.display_fps_probe_callback,
+                None
+            )
+        )
+        sink_pad.add_probe(
+            Gst.PadProbeType.BUFFER,
+            trail_display_probe,
+            self.trail_manager
+        )
+
+        print(
+            f"[DISPLAY] Pipeline FPS limit: "
+            f"{self.display_fps}",
+            flush=True
+        )

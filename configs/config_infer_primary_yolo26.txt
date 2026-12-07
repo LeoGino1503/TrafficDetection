@@ -1,7 +1,7 @@
 [property]
 gpu-id=0
-onnx-file=/app/models/yolo26n_dynamic.onnx
-model-engine-file=/app/models/yolo26n_dynamic_fp32.engine
+onnx-file=/app/models/yolo26s_dynamic.onnx
+model-engine-file=/app/models/yolo26s_dynamic_fp32.engine
 labelfile-path=/app/models/labels.txt
 batch-size=1
 infer-dims=3;640;640
