@@ -1,21 +1,64 @@
-# Streaming RTSP — kiến trúc và cơ chế hoạt động
+# TrafficDetection
 
-Dự án Python đọc hình ảnh từ camera RTSP hoặc video MP4, chạy YOLO để phát hiện đối tượng, gán ID qua nhiều lần quan sát và vẽ đường di chuyển. Kết quả được hiển thị bằng OpenCV; chế độ MP4 có thể ghi thêm video kết quả.
+TrafficDetection phát hiện và theo dõi đối tượng giao thông bằng YOLO26. Có thể chạy bằng DeepStream hoặc bằng ứng dụng Python.
 
-## Chạy nhận diện YOLO26 với DeepStream
+| Điểm chạy | Nguồn video | Suy luận và tracking |
+| --- | --- | --- |
+| [DeepStream](src/deepstream/main.py) | Camera RTSP | TensorRT FP32, ROI theo lịch, NvDCF |
+| [Ứng dụng Python](main.py) | Camera RTSP hoặc MP4 | ONNX Runtime, OpenVINO hoặc TensorRT, tracker tùy chọn |
 
-Service `deepstream` chạy trên máy Linux x86_64 có GPU NVIDIA, driver và NVIDIA Container Toolkit. Pipeline Python nhận RTSP, chạy YOLO26 FP32 qua TensorRT và hiển thị kết quả bằng OpenCV. [Thông tin môi trường DeepStream 6.4](https://docs.nvidia.com/metropolis/deepstream/DeepStream_6.4_Release_Notes.pdf)
+## Chạy DeepStream
 
-Đặt URL camera trong `.env` bằng khóa `RTSP_URL`. Chỉnh các thiết lập ứng dụng trong `configs/config.conf`, rồi chạy:
+Cần Linux x86_64, GPU NVIDIA, driver, NVIDIA Container Toolkit và phiên X11 có thể truy cập từ container. Đặt `RTSP_URL` trong `.env` và chỉnh thiết lập ứng dụng trong [configs/config.conf](configs/config.conf). Docker Compose truyền `RTSP_URL` và `DISPLAY` vào container.
 
 ```bash
 docker compose up -d deepstream
+docker compose logs -f deepstream
+```
+
+Sau khi log hiện `[CHECK] Monitoring OK`, thoát chế độ xem log bằng Ctrl+C rồi khởi động ứng dụng.
+
+```bash
 docker compose exec deepstream python3 -m src.deepstream.main
 ```
 
-Pipeline Python DeepStream dùng `models/yolo26s_dynamic_fp32.engine`. Compose build engine từ `models/yolo26s_dynamic.onnx` khi thiếu engine hoặc ONNX mới hơn. Profile FP32 hỗ trợ batch 1–4 với chiều cao và chiều rộng từ 320 đến 960, theo bội số của 32. Mục `[inference]` trong `configs/config.conf` chọn chế độ khi khởi động DeepStream. Đặt `mode = sequential` để xử lý từng ROI với batch 1, hoặc `mode = dynamic_batch` để gom các ROI đến lịch trên cùng một khung hình. Chế độ batch tự chia lượt chạy theo giới hạn engine, chạy ngay cả khi batch chưa đủ và trả kết quả về từng ROI. Khởi động lại tiến trình DeepStream sau khi đổi chế độ.
+Compose build `models/yolo26s_dynamic_fp32.engine` từ `models/yolo26s_dynamic.onnx` khi thiếu engine hoặc ONNX mới hơn. Profile hỗ trợ batch 1–4 và kích thước đầu vào 320–960 pixel theo bội số của 32. Cấu hình hiện dùng 640 × 640.
 
-Điểm vào của ứng dụng là [main.py](main.py). Tài liệu này mô tả luồng `main.py → src/` theo mã nguồn hiện có. File `main copy.py` là một bản triển khai riêng và không được `main.py` gọi.
+### Chế độ suy luận và ROI
+
+| `[inference] mode` | Cách xử lý |
+| --- | --- |
+| `sequential` | Xử lý lần lượt các ROI đến lịch, mỗi lượt TensorRT có batch 1. |
+| `dynamic_batch` | Gom các ROI đến lịch trên cùng một frame, chạy ngay với số ROI hiện có và chia lượt khi vượt giới hạn engine. |
+
+Khởi động lại tiến trình DeepStream sau khi đổi `mode`. Cấu hình từng vùng nằm trong [configs/rois.json](configs/rois.json). Mỗi ROI có `target_fps` và `priority` riêng. `bbox_hold_seconds` giữ khung hiển thị theo class sau lần phát hiện gần nhất. Cấu hình hiện giữ khung đèn giao thông (class 9) tối đa 2,2 giây trong ROI chạy detect ở 1 FPS.
+
+### Kết quả benchmark DeepStream
+
+Bảng giữ nguyên số liệu trong báo cáo ngày 07/12/2026. Mỗi ô ghi **trung bình / lớn nhất**. [Tải CSV gốc](reports/report_Compare_DeepStream_Normal_2612071117.csv)
+
+| Chỉ số | DeepStream `dynamic_batch` | DeepStream `sequential` | Normal |
+| --- | ---: | ---: | ---: |
+| Video FPS | 4.4 / 4.9 | 4.5 / 4.9 | 5.0 / 5.0 |
+| Detect FPS | 4.9 / 5.1 | 4.9 / 5.1 | 5.0 / 5.0 |
+| Thời gian 1 lần detect (ms) | 22.9 / 54.1 | 25.1 / 34.7 | 56.7 / 75.6 |
+| CPU tiến trình (%) | 22.7 / 42.3 | 29.4 / 42.2 | 15.2 / 16.4 |
+| CPU toàn máy (%) | 27.7 / 52.1 | 34.2 / 47.7 | 16.6 / 25.1 |
+| RAM tiến trình (MB) | 820.4 / 848.3 | 788.8 / 817.4 | 1510.1 / 1510.9 |
+| RAM toàn máy (%) | 46.7 / 49.7 | 44.6 / 45.0 | 51.2 / 51.4 |
+| GPU sử dụng (%) | 24.6 / 56.0 | 27.7 / 56.0 | 4.3 / 9.0 |
+| Bộ giải mã NVDEC (%) | 9.2 / 40.0 | 8.9 / 24.0 | 0.0 / 0.0 |
+| VRAM của tiến trình (MB) | 775.2 / 780.2 | 752.4 / 764.2 | 198.0 / 198.0 |
+| VRAM đã dùng (MB) | 1520.5 / 2104.4 | 1440.4 / 1505.5 | 897.1 / 952.4 |
+| Điện năng GPU (W) | 56.6 / 127.7 | 56.1 / 95.1 | 40.8 / 44.6 |
+| Nhiệt độ GPU (°C) | 58.1 / 60.0 | 57.4 / 58.0 | 56.3 / 57.0 |
+| Xung nhịp GPU (MHz) | 1809.0 / 1885.0 | 1821.0 / 1873.0 | 1607.0 / 1607.0 |
+
+Thời gian detect trung bình thấp nhất ở `dynamic_batch` (22.9 ms), còn thời gian detect lớn nhất thấp nhất ở `sequential` (34.7 ms). Cột Normal ghi 56.7 ms trung bình và 75.6 ms lớn nhất.
+
+Thời gian detect được tính trên frame có suy luận, từ khâu chọn và chuẩn bị ROI đến hậu xử lý và gộp kết quả. Báo cáo lấy một mẫu mỗi giây, nên max là giá trị lớn nhất trong các mẫu đã lấy. CSV này chỉ lưu số tổng hợp, vì vậy chưa xác định được batch size của mẫu 54.1 ms. Bật `[benchmark] report-enabled = true` để DeepStream xuất báo cáo khi thoát ứng dụng.
+
+Các mục tiếp theo mô tả kiến trúc và cách chạy ứng dụng Python qua `main.py`.
 
 ## 1. Sơ đồ tổng thể
 
@@ -35,7 +78,7 @@ flowchart TD
     RESULT --> DRAW["DrawWorker: Drawer + TrailManager"]
     DRAW --> ANNOTATED["SharedData: drawn_frame"]
     ANNOTATED --> DISPLAY["Display: cửa sổ OpenCV trên main thread"]
-    ANNOTATED -->|"MP4_OUTPUT_PATH, chế độ MP4"| OUTPUT["MP4Reader ghi video"]
+    ANNOTATED -->|"output-path trong mục mp4"| OUTPUT["MP4Reader ghi video"]
     PM --> MON["SystemMonitor: CPU / RAM / NVIDIA GPU"]
 ```
 
@@ -48,7 +91,10 @@ flowchart TD
 ├── main.py                         # Khởi động ứng dụng
 ├── .env.example                    # Cấu hình mẫu để tạo .env
 ├── requirements.txt                # Thư viện Python
+├── configs/                        # config.conf, ROI và cấu hình DeepStream
+├── reports/                        # Báo cáo benchmark CSV
 ├── src/
+│   ├── deepstream/                 # Pipeline GStreamer, ROI, TensorRT và NvDCF
 │   ├── configs/settings.py         # Đọc config.conf, tạo Settings, validate
 │   ├── pipeline/pipeline_manager.py# Tạo thành phần, start/stop các luồng
 │   ├── core/shared_data.py         # Bộ nhớ dùng chung và khóa đồng bộ
@@ -83,7 +129,7 @@ flowchart TD
 
 1. `main()` tạo `Settings`. Lớp này đọc `configs/config.conf`, ghép đường dẫn model và kiểm tra backend, nguồn video, FPS cùng các tùy chọn tracking. `RTSP_URL` lấy từ môi trường hoặc `.env`, ưu tiên môi trường.
 2. `PipelineManager` tạo `SharedData`, model qua `InferenceFactory`, reader, worker, display và monitor. Model được khởi tạo trước khi các luồng xử lý bắt đầu.
-3. Nếu `MP4_ENABLED=true`, pipeline chọn `MP4Reader`, kể cả khi RTSP cũng được bật. Nếu MP4 tắt, nguồn hợp lệ còn lại là RTSP.
+3. Nếu `[mp4] enabled = true`, pipeline chọn `MP4Reader`, kể cả khi RTSP cũng được bật. Nếu MP4 tắt, nguồn hợp lệ còn lại là RTSP.
 4. `start()` chạy các luồng monitor, capture, inference và draw. `Display.run()` chạy ngay trên main thread.
 5. Nhấn `q` hoặc `Esc`, nhấn `Ctrl+C`, hoặc đọc hết MP4 sẽ dẫn tới dừng ứng dụng. `shared.running=False` báo các vòng lặp thoát; pipeline gọi `stop()` và chờ các luồng với timeout. Reader giải phóng capture/writer, display đóng cửa sổ, monitor đóng NVML.
 
@@ -105,7 +151,7 @@ Các trường quan trọng trong [SharedData](src/core/shared_data.py):
 
 Ví dụ: camera phát 25 FPS, `[detection] fps = 5` và `[display] fps = 30`. Khi đủ năng lực xử lý, model chạy khoảng 5 lần/giây và bỏ qua nhiều frame nguồn. Display có thể làm mới cửa sổ khoảng 30 lần/giây, nhưng thường lặp lại cùng một ảnh đã vẽ. Nó ưu tiên `drawn_frame`; chỉ dùng frame đầu vào khi chưa có ảnh đã vẽ. Việc tăng `[display] fps` vì vậy không tạo thêm kết quả nhận diện hoặc nội suy chuyển động.
 
-`INFERENCE_FPS` là giới hạn tốc độ bắt đầu suy luận. Nếu mỗi lần `predict()` tốn 300 ms thì đặt 10 FPS vẫn không giúp đạt 10 lần/giây. `inference_ms` bao gồm tiền xử lý, model, hậu xử lý và tracking nằm trong `predict()`; không bao gồm vẽ hay hiển thị.
+`[detection] fps` là giới hạn tốc độ bắt đầu suy luận. Nếu mỗi lần `predict()` tốn 300 ms thì đặt 10 FPS vẫn không giúp đạt 10 lần/giây. `inference_ms` bao gồm tiền xử lý, model, hậu xử lý và tracking nằm trong `predict()`; không bao gồm vẽ hay hiển thị.
 
 `DrawWorker` chỉ vẽ khi thấy `result_id` mới. Nếu nhiều kết quả suy luận đến trước một lần vẽ, worker vẫn đưa các kết quả cũ trong `pending_trail_updates` vào `TrailManager`, rồi vẽ ảnh kết quả mới nhất. Vì vậy bộ đếm mất dấu của trail đi theo **kết quả suy luận**, không đi theo số lần refresh màn hình. Hàng đợi này hiện không đặt giới hạn độ dài; nếu khâu vẽ bị nghẽn kéo dài, nó có thể tích lũy dữ liệu.
 
@@ -113,7 +159,7 @@ Ví dụ: camera phát 25 FPS, `[detection] fps = 5` và `[display] fps = 30`. K
 
 ### RTSPReader
 
-- Mở `cv2.VideoCapture` bằng backend FFmpeg. `RTSP_TRANSPORT` chọn `udp` hoặc `tcp`, mặc định `udp`.
+- Mở `cv2.VideoCapture` bằng backend FFmpeg. `[rtsp] transport` chọn `udp` hoặc `tcp`, mặc định `udp`.
 - Đặt tùy chọn FFmpeg qua `OPENCV_FFMPEG_CAPTURE_OPTIONS` bằng `setdefault()`: nếu biến này đã tồn tại thì giá trị có sẵn được giữ nguyên.
 - Yêu cầu timeout mở 10 giây, timeout đọc 5 giây và buffer capture bằng 1. Đây là các thiết lập yêu cầu; hiệu lực phụ thuộc OpenCV/FFmpeg. Nếu API không hỗ trợ tham số timeout, code thử cách mở không truyền chúng.
 - Khi đọc lỗi, reader release kết nối, đặt `connected=False`, chờ 2 giây rồi thử lại. Frame đọc được sẽ đi qua `shared.publish_frame()`.
@@ -123,20 +169,20 @@ Ví dụ: camera phát 25 FPS, `[detection] fps = 5` và `[display] fps = 30`. K
 - Đọc theo FPS khai báo của video; nếu FPS không hợp lệ thì dùng `[display] fps`. Sau mỗi frame có `sleep(1/fps)`, nên thời gian xử lý cộng thêm có thể khiến phát chậm hơn FPS danh nghĩa.
 - Vẫn dùng cơ chế lấy frame mới nhất, nên MP4 trong pipeline chính cũng có thể bỏ qua frame khi suy luận chậm. Đây không phải chế độ phân tích tuần tự mọi frame.
 - Đọc hết file sẽ đặt `running=False`; không tự lặp lại video và không có bước chờ xử lý hết các frame cuối.
-- Nếu cấu hình `MP4_OUTPUT_PATH`, reader tạo writer `mp4v` theo FPS và kích thước video nguồn. Mỗi lần đọc, nó ghi `drawn_frame` mới nhất đang có; khi chưa có thì ghi ảnh gốc. Vì capture và inference chạy độc lập, ảnh ghi có thể lặp hoặc trễ so với frame vừa đọc, không bảo đảm detection khớp từng frame nguồn.
-- Video ghi từ `drawn_frame` có box/trail nhưng không có overlay FPS/trạng thái do `Display` thêm sau đó. Writer hiện không sao chép âm thanh nguồn. `MP4_OUTPUT_PATH` chỉ được sử dụng ở chế độ MP4.
+- Nếu cấu hình `[mp4] output-path`, reader tạo writer `mp4v` theo FPS và kích thước video nguồn. Mỗi lần đọc, nó ghi `drawn_frame` mới nhất đang có; khi chưa có thì ghi ảnh gốc. Vì capture và inference chạy độc lập, ảnh ghi có thể lặp hoặc trễ so với frame vừa đọc, không bảo đảm detection khớp từng frame nguồn.
+- Video ghi từ `drawn_frame` có box/trail nhưng không có overlay FPS/trạng thái do `Display` thêm sau đó. Writer hiện không sao chép âm thanh nguồn. `[mp4] output-path` chỉ được sử dụng ở chế độ MP4.
 
 ## 6. Suy luận YOLO và lựa chọn backend
 
 [InferenceFactory](src/inference/inference_factory.py) chỉ import module backend được chọn. Các backend cùng trả về danh sách detection để phần còn lại của pipeline không cần biết model chạy bằng runtime nào.
 
-| `INFERENCE_BACKEND` | File model                                          | Cách thực thi                                   | Tracking                                |
+| `[model] backend` | File model                                          | Cách thực thi                                   | Tracking                                |
 | --------------------- | --------------------------------------------------- | ------------------------------------------------- | --------------------------------------- |
 | `onnx`              | `.onnx`                                           | ONNX Runtime, provider DirectML hoặc CUDA        | Có; tracker khởi tạo với device CPU |
 | `openvino`          | `.xml`, kèm các file trọng số IR tương ứng | Compile trên CPU, ưu tiên latency, một stream | Có; tracker khởi tạo với device CPU |
 | `tensorrt`          | `.engine`                                         | Ultralytics `YOLO.predict()`, GPU 0; có warmup | Có; tracker khởi tạo với `cuda:0` |
 
-Với ONNX, `ONNX_PROVIDER=auto` ưu tiên DirectML rồi CUDA theo provider có sẵn. Nếu không có GPU provider phù hợp, code báo lỗi; không tự chuyển thành backend chỉ chạy CPU. Session có thêm `CPUExecutionProvider` để hỗ trợ fallback cho phép toán. Provider thực sự được kích hoạt được in trong log `[ONNX] Active provider`.
+Với ONNX, `[model] onnx-provider = auto` ưu tiên DirectML rồi CUDA theo provider có sẵn. Nếu không có GPU provider phù hợp, code báo lỗi; không tự chuyển thành backend chỉ chạy CPU. Session có thêm `CPUExecutionProvider` để hỗ trợ fallback cho phép toán. Provider thực sự được kích hoạt được in trong log `[ONNX] Active provider`.
 
 Với ONNX và OpenVINO, luồng xử lý là:
 
@@ -305,7 +351,7 @@ Khởi động:
 .\.venv\Scripts\python.exe main.py
 ```
 
-Cửa sổ mặc định mở toàn màn hình. Nhấn `f`/`F` để đổi chế độ; `q` hoặc `Esc` để thoát. `SCREEN_WIDTH` và `SCREEN_HEIGHT` điều khiển canvas hiển thị, không thay đổi độ phân giải ảnh đưa vào tracker. Log terminal in thông tin backend, trạng thái nguồn, active/lost tracks và tài nguyên hệ thống khoảng mỗi giây. Monitor dùng `psutil`; nếu NVML không khả dụng thì vẫn giám sát CPU/RAM.
+Cửa sổ mặc định mở toàn màn hình. Nhấn `f`/`F` để đổi chế độ; `q` hoặc `Esc` để thoát. `width` và `height` trong mục `[screen]` điều khiển canvas hiển thị, không thay đổi độ phân giải ảnh đưa vào tracker. Log terminal in thông tin backend, trạng thái nguồn, active/lost tracks và tài nguyên hệ thống khoảng mỗi giây. Monitor dùng `psutil`; nếu NVML không khả dụng thì vẫn giám sát CPU/RAM.
 
 Overlay hiện dùng nhãn `CUDA GPU` cho mọi ONNX và nhãn `RTSP` cho trạng thái nguồn ngay cả ở chế độ MP4. Khi xác định provider/nguồn thực tế, đối chiếu log khởi tạo và cấu hình.
 
@@ -329,7 +375,7 @@ Ví dụ lệnh công cụ, sau khi thay đường dẫn bằng file có thật:
 # Tool so sánh dùng Ultralytics YOLO trực tiếp; ví dụ chọn model .pt
 .\.venv\Scripts\python.exe tools/test_trackers.py data/video/sample.mp4 --model models/yolo26n.pt --tracker customtrack --tracker bytetrack
 
-# Yêu cầu cấu hình INFERENCE_BACKEND=openvino
+# Đặt backend = openvino trong mục [model]
 .\.venv\Scripts\python.exe tools/profile_pipeline.py --video data/video/sample.mp4 --warmup 20 --iterations 100
 ```
 
@@ -339,7 +385,7 @@ Các test trong `tests/` bao phủ factory, backend, đọc/ghi MP4, tracking, P
 .\.venv\Scripts\python.exe -m pytest tests/test_inference_factory.py tests/test_onnx_backend.py tests/test_openvino_backend.py tests/test_mp4_reader.py tests/test_record_rtsp_video.py tests/test_tracker.py tests/test_drawer.py tests/test_roi.py
 ```
 
-Tool so sánh tracker/profile chạy theo vòng lặp riêng, không chịu giới hạn `INFERENCE_FPS` của `InferenceWorker`. Vì vậy số FPS benchmark không đồng nghĩa FPS hiển thị hoặc FPS camera trong ứng dụng chính.
+Tool so sánh tracker/profile chạy theo vòng lặp riêng, không chịu giới hạn `[detection] fps` của `InferenceWorker`. Vì vậy số FPS benchmark không đồng nghĩa FPS hiển thị hoặc FPS camera trong ứng dụng chính.
 
 ## 11. Crop vùng đường và thử A/B
 
@@ -415,7 +461,7 @@ Các test ROI có thể chạy riêng bằng `unittest`, không cần pytest:
 - **Thêm backend:** triển khai `BaseInference.predict()`, trả tuple 6/7 phần tử đúng quy ước, đăng ký trong factory và bổ sung validate ở `Settings`. Nếu hỗ trợ PyrLK cần nhận và chuyển tiếp `intermediate_frames` như các backend hiện tại.
 - **Thêm nguồn video:** triển khai reader có `start()`/`stop()`, công bố frame qua `SharedData.publish_frame()` và thêm cách chọn nguồn trong pipeline/settings.
 - **Đổi cách giữ ID:** chỉnh `ObjectTracker` và YAML. Cơ chế ghép, ReID, khoảng cách và optical flow nằm tại đây.
-- **Đổi cách giữ/vẽ đường đi:** chỉnh `TrailManager` và `Drawer`. `TRACKING_TRAIL_ALLOW_CLASS_CHANGE` chỉ điều khiển lịch sử hiển thị, không thay đổi quy tắc ghép class của tracker.
+- **Đổi cách giữ/vẽ đường đi:** chỉnh `TrailManager` và `Drawer`. `[tracking.trail] allow-class-change` chỉ điều khiển lịch sử hiển thị, không thay đổi quy tắc ghép class của tracker.
 - Pipeline `main.py` hiện xử lý một nguồn video và một model trong một tiến trình; chưa có tầng HTTP/API, lưu sự kiện vào database, đếm qua vạch hoặc đồng bộ ID giữa nhiều camera. `cameras.json` không được luồng khởi động này đọc.
 - Mất kết nối RTSP không tự reset tracker hoặc xóa frame/trail cũ. Trong lúc reconnect, cửa sổ có thể tiếp tục hiển thị kết quả cũ với trạng thái mất kết nối; khi nguồn trở lại, tracker vẫn giữ trạng thái trước đó.
 - Thiết kế ưu tiên frame mới phù hợp theo dõi trực tiếp. Nếu cần xuất kết quả đúng từng frame, phân tích hết video hoặc bảo đảm xử lý tới frame cuối, cần một luồng xử lý tuần tự có đồng bộ thay cho cơ chế ghi đè hiện tại.
